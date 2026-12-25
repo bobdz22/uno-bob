@@ -200,7 +200,7 @@ test('only listed files are served', () =>
 
 test('every file the page needs is served, compressed when the browser allows it', () =>
   withServer(async ({ port }) => {
-    for (const file of ['', 'style.css', 'app.js', 'art.js', 'sound.js', 'table3d.js', 'three.min.js', 'icon.svg']) {
+    for (const file of ['', 'style.css', 'app.js', 'art.js', 'sound.js', 'staging.js', 'table3d.js', 'three.min.js', 'icon.svg']) {
       const plain = await fetch(`http://localhost:${port}/${file}`, { headers: { 'accept-encoding': 'identity' } });
       const small = await fetch(`http://localhost:${port}/${file}`, { headers: { 'accept-encoding': 'gzip' } });
       assert.equal(plain.status, 200, file);

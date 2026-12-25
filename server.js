@@ -9,7 +9,7 @@ import { Client } from './client.js';
 import { Rooms } from './rooms.js';
 
 const PUBLIC = fileURLToPath(new URL('./public/', import.meta.url));
-const FILES = new Set(['index.html', 'style.css', 'app.js', 'art.js', 'sound.js', 'grandstander.woff2', 'icon.svg',
+const FILES = new Set(['index.html', 'style.css', 'app.js', 'art.js', 'sound.js', 'staging.js', 'grandstander.woff2', 'icon.svg',
   'table3d.js', 'three.min.js']);
 const LIBRARY = /^three\.|\.woff2$/; // never edited, so browsers may keep them
 const zipped = new Map();

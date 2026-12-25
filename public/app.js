@@ -1,10 +1,11 @@
-import { cardSvg, backSvg, cardLabel, avatarSvg, randomAvatar, iconSvg, ringSvg, setLook, HEX, DARK, wheelColors, PACE, WHEEL_TIME, drawGap } from './art.js';
+import { cardSvg, backSvg, symbolSvg, cardLabel, avatarSvg, randomAvatar, iconSvg, ringSvg, setLook, HEX, DARK, wheelColors, PACE, WHEEL_TIME, drawGap } from './art.js';
+import { stage, SLAM_TIME } from './staging.js';
 import { sound, getVolume, setVolume } from './sound.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-// Calm play: cards still slide, but nothing shakes, spins or swoops.
+// Calm play: cards still fly and turn over, because that shows what happens, but the table and the camera stay still.
 // Follows the device's own setting until the player picks one here.
 const wantsCalm = matchMedia('(prefers-reduced-motion: reduce)');
 const calm = {
@@ -13,7 +14,12 @@ const calm = {
     return choice ? choice === 'off' : wantsCalm.matches;
   },
 };
-const showMotion = () => document.body.classList.toggle('calm', calm.matches);
+const showMotion = () => {
+  document.body.classList.toggle('calm', calm.matches);
+  $('#motion').checked = !calm.matches;
+  // Many people don't know that their device has animations turned off, so tell them once.
+  $('#motion-tip').hidden = !!localStorage.getItem('wonky:motion') || !wantsCalm.matches;
+};
 showMotion();
 wantsCalm.addEventListener('change', showMotion);
 const EMOTES = ['😂', '😭', '😡', '😎', '👀', '🔥', '🤡', '👏'];
@@ -34,7 +40,8 @@ const me = {
   name: localStorage.getItem('wonky:name') ?? '',
   avatar: localStorage.getItem('wonky:avatar') ?? randomAvatar(),
 };
-let state = null; // latest room message
+let state = null; // the room message on screen
+let latest = null; // the newest one, which may still be waiting for its turn
 let chat = [];
 let unread = 0;
 let session = JSON.parse(sessionStorage.getItem('wonky:seat') ?? 'null'); // { code, token }
@@ -111,6 +118,50 @@ function send(msg) {
   else if (['create', 'join', 'list'].includes(msg.t)) queue.push(msg);
 }
 
+// ---------- showing what happened, step by step ----------
+
+const script = []; // steps still to be shown, see staging.js
+let curtain = 0; // timer until the next one
+
+function show(m) {
+  const before = state;
+  const from = m.events.length ? seatPoints(before) : null;
+  state = { ...m, msLeft: Math.max(0, m.msLeft - (performance.now() - m.at)) };
+  render(before);
+  if (from) playEvents(m, from);
+}
+
+function perform() {
+  curtain = 0;
+  while (script.length) {
+    const { message, wait } = script.shift();
+    show(message);
+    if (!wait) continue;
+    // Someone may play faster than the cards can be shown. Then hurry up a little.
+    const behind = script.filter((s) => s.first).length;
+    curtain = setTimeout(perform, behind > 1 ? wait * 0.4 : wait);
+    return;
+  }
+}
+
+/** Jump to the end of the show, for example when the page was in the background. */
+function finishShow() {
+  clearTimeout(curtain);
+  curtain = 0;
+  const end = script.at(-1)?.message;
+  if (script.some((s) => s.message.events.some((e) => e.type === 'deal'))) table?.forget();
+  script.length = 0;
+  if (end) show({ ...end, events: [] });
+}
+document.addEventListener('visibilitychange', () => document.hidden && finishShow());
+
+function dropShow() {
+  clearTimeout(curtain);
+  curtain = 0;
+  script.length = 0;
+  latest = null;
+}
+
 const receive = {
   joined(m) {
     $('#offline').hidden = true;
@@ -125,11 +176,14 @@ const receive = {
     $$('dialog[open]').forEach((d) => d.close());
   },
   room(m) {
-    const before = state;
-    const from = m.events.length ? seatPoints(before) : null;
-    state = m;
-    render(before);
-    if (from) playEvents(m, from);
+    m.at = performance.now();
+    if (m.events.some((e) => e.type === 'deal')) finishShow();
+    const steps = document.hidden ? [{ message: m, wait: 0 }] : stage(m, latest?.game);
+    steps[0].first = true;
+    latest = m;
+    script.push(...steps);
+    table?.prepare(steps.flatMap((s) => s.message.events.filter((e) => e.type === 'card').map((e) => e.card ?? s.message.game.hand.at(-1))).filter(Boolean), [null, state?.game?.deckBack ?? null]);
+    if (!curtain) perform();
   },
   chat({ line }) {
     chat.push(line);
@@ -176,6 +230,7 @@ function showMenu() {
 function goHome(message) {
   $('#offline').hidden = true;
   showMenu();
+  dropShow();
   state = null;
   chat = [];
   $$('dialog[open]').forEach((d) => d.close());
@@ -306,7 +361,7 @@ function countBox(p) {
 function timerBar(i) {
   const g = state.game;
   const m = state.members.find((x) => x.id === g.players[i].id);
-  if (g.turn !== i || g.winner !== null || !m || m.bot || !m.connected) return '';
+  if (g.turn !== i || g.winner !== null || g.staged || !m || m.bot || !m.connected) return '';
   return `<span class="timer" style="--t:${state.turnMs}ms;animation-duration:${state.turnMs}ms;animation-delay:${state.msLeft - state.turnMs}ms"></span>`;
 }
 
@@ -315,7 +370,7 @@ function renderGame(before) {
   const { players, seat } = g;
   const n = players.length;
   const over = g.winner !== null;
-  const myTurn = g.turn === seat && !over;
+  const myTurn = g.turn === seat && !over && !g.staged;
   const awayIds = new Set(players.map((p) => p.id));
   for (const m of state.members) if (m.connected) awayIds.delete(m.id);
   $('#game').classList.toggle('over', over);
@@ -371,9 +426,13 @@ function renderGame(before) {
     .join('');
   const top = g.pile.at(-1);
   $('#pile').setAttribute('role', 'img');
-  $('#pile').setAttribute('aria-label', `Top card: ${cardLabel(top)}. Color is ${g.color}.`);
+  $('#pile').setAttribute('aria-label', top ? `Top card: ${cardLabel(top)}. Color is ${g.color}.` : 'No card yet');
   if (g.mode === 'flip') $('#deck').innerHTML = g.deckBack ? cardSvg(g.deckBack) : backSvg();
-  $('#pending').textContent = g.pending ? `+${g.pending}` : '';
+  const total = g.pending ? `+${g.pending}` : '';
+  if ($('#pending').textContent !== total) {
+    $('#pending').textContent = total;
+    if (total) $('#pending').animate([{ transform: 'scale(.2)', opacity: 0 }, { transform: 'scale(1.35)', opacity: 1, offset: 0.55 }, { transform: 'none' }], { duration: 420, delay: justPlayed ? 520 : 0, fill: 'backwards' });
+  }
   const deck = $('#deck');
   deck.disabled = !g.canDraw;
   deck.classList.toggle('hot', g.canDraw && !g.playable.length);
@@ -382,6 +441,7 @@ function renderGame(before) {
   // Status line
   let status = '';
   if (over) status = '';
+  else if (g.staged) status = g.staged;
   else if (!myTurn) status = `${players[g.turn].name}'s turn`;
   else if (g.roulette) status = 'Color Roulette! Pick a color';
   else if (g.pending && g.stackFrom) status = `Stack a +${g.stackFrom} or higher, or take ${g.pending} cards`;
@@ -390,8 +450,8 @@ function renderGame(before) {
   else status = g.playable.length ? 'Your turn' : 'No match. Draw a card';
   if ($('#status').textContent !== status) $('#status').textContent = status;
   if (myTurn && g.roulette) pickRoulette();
-  $('#status').className = myTurn ? 'mine' : '';
-  document.title = `${myTurn ? 'Your turn!' : over ? 'Game over' : `${players[g.turn].name}'s turn`} | Uno Bob`;
+  $('#status').className = myTurn || (g.staged && g.turn === seat) ? 'mine' : '';
+  document.title = `${myTurn ? 'Your turn!' : over ? 'Game over' : g.staged ?? `${players[g.turn].name}'s turn`} | Uno Bob`;
   const wasMine = before?.game && before.game.turn === before.game.seat && before.game.winner === null;
   if (myTurn && !wasMine) sound('turn');
   if (!myTurn) for (const d of ['color', 'target']) if (!jumping) $(`#${d}-dialog`).close();
@@ -601,6 +661,95 @@ function showWheel(color, { delay = 0, spin = false } = {}) {
   last.finished.finally(() => el.remove());
 }
 
+/** The middle of someone's cards. */
+function handPoint(i) {
+  if (i === state.game.seat) {
+    const fan = handSlots.filter((s) => !s.held);
+    return { x: fan.length ? fan.reduce((sum, s) => sum + s.x, 0) / fan.length : innerWidth / 2, y: handSlots[0]?.y ?? innerHeight - 90 };
+  }
+  const fan = $('.fan', seatEl(i));
+  return fan?.offsetHeight ? middle(fan) : middle(seatEl(i));
+}
+
+/** A big "+4" or a skip sign appears over the table and lands on the hand it is meant for. */
+function slam(i, content, { delay = 0 } = {}) {
+  if (document.hidden) return;
+  const p = handPoint(i);
+  const c = middle($('#pile'));
+  const el = document.createElement('div');
+  el.className = 'slam';
+  el.innerHTML = content;
+  el.style.cssText = `left:${p.x}px;top:${p.y}px;--small:${i === state.game.seat ? 1 : 0.68}`;
+  $('#fx').append(el);
+  const away = `translate(${c.x - p.x}px, ${c.y - p.y - 30}px)`;
+  el.animate(
+    [
+      { opacity: 0, transform: `${away} scale(3.4)` },
+      { opacity: 0.75, transform: `${away} scale(2.3)`, offset: 0.14, easing: 'cubic-bezier(.6, 0, .9, .5)' },
+      { opacity: 1, transform: 'scale(.86)', offset: 0.3 },
+      { opacity: 1, transform: 'scale(1.08)', offset: 0.38 },
+      { opacity: 1, transform: 'scale(1)', offset: 0.45 },
+      { opacity: 1, transform: 'scale(1)', offset: 0.88 },
+      { opacity: 0, transform: 'scale(.7)' },
+    ],
+    { duration: SLAM_TIME, delay: delay * PACE, fill: 'both' },
+  ).finished.finally(() => el.remove());
+}
+
+/** The symbol of a strong card jumps up over the pile, solid like a toy, turns a little and drops back. */
+function popSymbol(card, p, { delay = 0 } = {}) {
+  const svg = symbolSvg(card);
+  if (!svg || document.hidden) return;
+  // The thickness is the same shape in a darker color. (A CSS filter here makes browsers lose the front layer.)
+  const side = svg.replace(/#([0-9a-f]{3}|[0-9a-f]{6})\b/gi, (_, hex) => {
+    const parts = hex.length === 3 ? [...hex].map((c) => c + c) : hex.match(/../g);
+    return `rgb(${parts.map((c) => Math.round(parseInt(c, 16) * 0.55))})`;
+  });
+  const el = document.createElement('div');
+  el.className = 'solid';
+  el.style.cssText = `left:${p.x}px;top:${p.y}px`;
+  el.innerHTML = `<div>${Array.from({ length: 9 }, (_, z) => `<i style="--z:${z * 2.4}px">${z === 8 ? svg : side}</i>`).join('')}</div>`;
+  $('#fx').append(el);
+  const pose = (y, scale, up = -34) => `translateY(${up}%) rotateX(16deg) rotateY(${y}deg) scale(${scale})`;
+  $('div', el).animate(
+    [
+      { opacity: 0, transform: pose(-80, 0.3, 0) },
+      { opacity: 1, transform: pose(24, 1.2), offset: 0.24 },
+      { opacity: 1, transform: pose(-20, 1), offset: 0.42 },
+      { opacity: 1, transform: pose(16, 1), offset: 0.76 },
+      { opacity: 1, transform: pose(-10, 1.06), offset: 0.84 },
+      { opacity: 0, transform: pose(80, 0.3, 0) },
+    ],
+    { duration: 1250, delay: delay * PACE, fill: 'both', easing: 'ease-in-out' },
+  ).finished.finally(() => el.remove());
+}
+
+/** The flat table: a drawn card stops in front of you before it joins your hand. */
+function showDrawn({ seat: i, card, pace, held }, deck) {
+  if (table || document.hidden) return;
+  const mine = i === state.game.seat;
+  const c = mine ? state.game.hand.at(-1) : card;
+  const goal = mine ? handSlots.find((s) => s.id === c.id) ?? showSpot : handPoint(i);
+  const stop = mine ? showSpot : middle($('#pile'));
+  const el = document.createElement('div');
+  el.className = 'flying';
+  el.innerHTML = c ? cardSvg(c) : backSvg();
+  $('#fx').append(el);
+  const { width, height } = el.getBoundingClientRect();
+  const at = (p, more) => `translate(${p.x - width / 2}px, ${p.y - height / 2}px) ${more}`;
+  const wait = c && !held;
+  el.animate(
+    [
+      { transform: at(deck, 'scale(.8) rotateY(90deg)') },
+      { transform: at({ x: deck.x + 10, y: deck.y - 30 }, 'scale(.9) rotateY(50deg)'), offset: 0.15 },
+      ...(wait ? [{ transform: at(stop, 'scale(1.25) rotate(4deg)'), offset: 0.52 }, { transform: at(stop, 'scale(1.25) rotate(4deg)'), offset: 0.77 }] : []),
+      { transform: at(goal, `scale(${mine ? 1 : 0.6})`) },
+    ],
+    { duration: held ? pace * 0.55 : pace, easing: 'ease-in-out' },
+  ).finished.finally(() => el.remove());
+  if (mine) $(`#hand .card[data-id="${c.id}"]`)?.animate([{ visibility: 'hidden' }, { visibility: 'hidden' }], { duration: held ? pace * 0.55 : pace });
+}
+
 function floatEmote(target, emote) {
   if (!target) return;
   const p = middle(target);
@@ -647,6 +796,10 @@ function playEvents({ events, game }, from) {
       sound('play');
       if (e.jumped) shout(seat, 'Jump in!', { color: '#ffc629' });
       at = 280;
+      // Strong cards show their symbol over the pile. A plus card shows it on the hand it hits instead.
+      const hits = game.pending || events.some((x) => x.type === 'slam');
+      const special = !/^\d$/.test(e.card.value) || events.some((x) => x.type === 'swap' || x.type === 'rotate');
+      if (special && !hits && game.winner === null) popSymbol(e.card, pile, { delay: at + 150 });
       if (e.card.color === null && e.card.value !== 'roulette' && e.seat !== game.seat && game.winner === null) {
         showWheel(e.color, { delay: at, spin: true });
         at += WHEEL_TIME;
@@ -660,13 +813,29 @@ function playEvents({ events, game }, from) {
       }
       if (bad || e.count > 1) shout(seat, `${e.type === 'caught' ? 'Caught! ' : ''}+${e.count}`, { delay: at, color: bad ? '#ff8a7a' : '#fff' });
       if (bad) later(at, () => sound('bad'));
+    } else if (e.type === 'slam') {
+      if (at) at += 150; // once the card has landed
+      slam(e.seat, `+${e.count}`, { delay: at });
+      if (e.caught) shout(seat, 'Caught!', { delay: at, color: '#ff8a7a' });
+      later(at + 200, () => sound('slam'));
+    } else if (e.type === 'spin') {
+      if (e.seat !== game.seat) showWheel(e.color, { delay: at, spin: true });
+    } else if (e.type === 'card') {
+      sound('card', e.nth);
+      showDrawn(e, deck);
+      // Only say what it means once the card has turned over.
+      if (e.result) setTimeout(() => state?.game?.staged && ($('#status').textContent = e.result), e.pace * 0.5);
+    } else if (e.type === 'round') {
+      sound('draw');
+    } else if (e.type === 'turnup') {
+      later(330, () => sound('play'));
     } else if (e.type === 'skip') {
-      shout(seat, 'Skipped!', { delay: at });
+      slam(e.seat, symbolSvg({ color: null, value: 'skip' }), { delay: at + 720 });
+      later(at + 600, () => sound('slam'));
     } else if (e.type === 'reverse') {
-      shout(pile, 'Reverse!', { delay: at });
       later(at, () => sound('reverse'));
     } else if (e.type === 'skipall') {
-      shout(pile, 'Skip everyone!', { delay: at });
+      shout(pile, 'Skip everyone!', { delay: at + 500 });
     } else if (e.type === 'discard') {
       for (let i = 0; seat && i < Math.min(e.count, 7); i++) fly(middle(seat), pile, cardSvg({ color: e.color, value: 'discard' }), { delay: 60 + i * 60 });
       if (e.count) shout(seat, `Dumped ${e.count} ${e.color}!`, { delay: at });
@@ -997,7 +1166,12 @@ for (const [on, off] of [['pointerover', 'pointerout'], ['focusin', 'focusout']]
   });
   $('#hand').addEventListener(off, () => table?.hover(null));
 }
-$('#motion').checked = !calm.matches;
+for (const b of $$('[data-motion]')) {
+  b.addEventListener('click', () => {
+    localStorage.setItem('wonky:motion', b.dataset.motion);
+    showMotion();
+  });
+}
 $('#motion').addEventListener('change', (e) => {
   localStorage.setItem('wonky:motion', e.target.checked ? 'on' : 'off');
   showMotion();

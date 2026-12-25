@@ -18,7 +18,7 @@ Pick one in the lobby. **Classic** has house rules you can switch on and off. **
 
 ## 3D table
 
-The table is drawn in 3D with WebGL. If a device can't do that, or you turn off **3D table** in Settings, the game uses the flat table instead. **Full motion** in Settings controls the moving camera, spinning arrows and shaking. It starts off on devices where animations are turned off in the system settings.
+The table is drawn in 3D with WebGL. If a device can't do that, or you turn off **3D table** in Settings, the game uses the flat table instead. **Full motion** in Settings controls the moving camera, spinning arrows, shaking and bursts of light. Cards always fly and turn over, and drawn cards always come off the deck one at a time. It starts off on devices where animations are turned off in the system settings.
 
 ## The website on GitHub Pages
 
