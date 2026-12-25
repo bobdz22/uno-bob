@@ -101,8 +101,11 @@
     <p id="status" role="status"></p>
     <div id="me"></div>
     <div id="hand" aria-label="Your cards"></div>
+    <div id="drawn" hidden>
+      <button id="play-drawn">Play</button>
+      <button id="pass">Keep</button>
+    </div>
     <div id="actions">
-      <button class="btn quiet" id="pass" hidden>Keep it</button>
       <button id="uno" hidden>UNO!</button>
     </div>
     <aside id="drawer" class="panel chat-panel" data-chat hidden><h2>Chat</h2></aside>
@@ -127,10 +130,7 @@
   <dialog id="color-dialog">
     <h2 id="color-title">Pick a color</h2>
     <p id="color-text" hidden>You got hit by Color Roulette. You draw cards until this color shows up.</p>
-    <div class="colors">
-      <button data-pick="red">Red</button><button data-pick="blue">Blue</button>
-      <button data-pick="yellow">Yellow</button><button data-pick="green">Green</button>
-    </div>
+    <div class="wheel" id="wheel"></div>
     <form method="dialog" id="color-cancel"><button class="btn quiet">Cancel</button></form>
   </dialog>
 
