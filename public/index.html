@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Uno Bob</title>
+  <meta name="description" content="An Uno-style card game to play online with friends. No account needed.">
+  <meta name="theme-color" content="#7d1310">
+  <link rel="icon" href="icon.svg">
+  <link rel="preload" href="grandstander.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-color="red">
+  <main id="home" class="screen">
+    <header class="home-top">
+      <h1 class="logo"><span>Uno</span> <span>Bob</span></h1>
+      <div class="corner">
+        <button class="icon-btn" data-open="help" aria-label="How to play" data-icon="help"></button>
+        <button class="icon-btn" data-open="settings" aria-label="Settings" data-icon="gear"></button>
+      </div>
+    </header>
+
+    <form id="profile" class="profile">
+      <button type="button" id="shuffle" class="avatar-btn" aria-label="Change your face"></button>
+      <div>
+        <label for="name">Your name</label>
+        <input id="name" maxlength="14" autocomplete="nickname" spellcheck="false">
+      </div>
+    </form>
+
+    <section id="invited" class="invited" hidden>
+      <p>You're invited to room <strong id="invited-code"></strong></p>
+      <div class="row">
+        <button class="btn go" id="invited-join">Join room</button>
+        <button class="btn quiet" id="invited-skip">Not now</button>
+      </div>
+    </section>
+
+    <nav id="menu" class="menu" aria-label="Main menu">
+      <button data-menu="solo"><i data-icon="bot"></i><span>Play bots</span></button>
+      <button data-menu="create"><i data-icon="friends"></i><span>Create room</span></button>
+      <button data-menu="join"><i data-icon="door"></i><span>Join room</span></button>
+      <button data-menu="public"><i data-icon="globe"></i><span>Public rooms</span></button>
+    </nav>
+  </main>
+
+  <main id="lobby" class="screen" hidden>
+    <header class="bar">
+      <button class="icon-btn" data-act="leave" aria-label="Leave room" data-icon="back"></button>
+      <h1 id="lobby-title"></h1>
+      <button class="icon-btn" data-open="help" aria-label="How to play" data-icon="help"></button>
+      <button class="icon-btn" data-open="settings" aria-label="Settings" data-icon="gear"></button>
+    </header>
+    <div class="lobby-grid">
+      <section class="panel invite">
+        <h2>Invite friends</h2>
+        <p class="code" id="code"></p>
+        <div class="row">
+          <button class="btn go" id="copy-link">Copy invite link</button>
+          <button class="btn quiet" id="copy-code">Copy code</button>
+        </div>
+        <p class="hint" id="invite-hint"></p>
+      </section>
+      <section class="panel people">
+        <h2>Players <span id="count"></span></h2>
+        <ul id="people"></ul>
+      </section>
+      <section class="panel rules">
+        <h2>Game mode</h2>
+        <div id="modes" class="modes" role="group" aria-label="Game mode"></div>
+        <h2>House rules</h2>
+        <div id="rules"></div>
+      </section>
+      <section class="panel chat-panel" data-chat>
+        <h2>Chat</h2>
+      </section>
+    </div>
+    <footer class="start-bar">
+      <p id="start-hint" role="status"></p>
+      <button class="btn go big" id="start">Start game</button>
+    </footer>
+  </main>
+
+  <main id="game" class="screen" hidden>
+    <canvas id="stage" aria-hidden="true"></canvas>
+    <div class="corner left">
+      <button class="icon-btn" data-act="leave" aria-label="Leave game" data-icon="back"></button>
+    </div>
+    <div class="corner">
+      <button class="icon-btn" data-open="help" aria-label="How to play" data-icon="help"></button>
+      <button class="icon-btn" id="chat-toggle" aria-label="Chat" aria-expanded="false" data-icon="chat"></button>
+      <button class="icon-btn" data-open="settings" aria-label="Settings" data-icon="gear"></button>
+    </div>
+    <div id="seats"></div>
+    <div id="center">
+      <div id="ring" aria-hidden="true"></div>
+      <button id="deck" aria-label="Draw a card"></button>
+      <div id="pile"></div>
+      <div id="pending" aria-hidden="true"></div>
+    </div>
+    <p id="status" role="status"></p>
+    <div id="me"></div>
+    <div id="hand" aria-label="Your cards"></div>
+    <div id="actions">
+      <button class="btn quiet" id="pass" hidden>Keep it</button>
+      <button id="uno" hidden>UNO!</button>
+    </div>
+    <aside id="drawer" class="panel chat-panel" data-chat hidden><h2>Chat</h2></aside>
+    <section id="results" hidden></section>
+  </main>
+
+  <dialog id="join-dialog">
+    <form method="dialog" id="join-form">
+      <h2>Join a room</h2>
+      <label for="join-code">Room code</label>
+      <input id="join-code" class="code-input" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD">
+      <div class="row"><button class="btn go" value="ok">Join</button><button class="btn quiet" value="cancel" formnovalidate>Cancel</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="public-dialog">
+    <h2>Public rooms</h2>
+    <ul id="public-list"></ul>
+    <form method="dialog" class="row"><button type="button" class="btn go" id="public-create">Create a public room</button><button class="btn quiet">Close</button></form>
+  </dialog>
+
+  <dialog id="color-dialog">
+    <h2 id="color-title">Pick a color</h2>
+    <p id="color-text" hidden>You got hit by Color Roulette. You draw cards until this color shows up.</p>
+    <div class="colors">
+      <button data-pick="red">Red</button><button data-pick="blue">Blue</button>
+      <button data-pick="yellow">Yellow</button><button data-pick="green">Green</button>
+    </div>
+    <form method="dialog" id="color-cancel"><button class="btn quiet">Cancel</button></form>
+  </dialog>
+
+  <dialog id="target-dialog">
+    <h2>Swap hands with</h2>
+    <div id="targets"></div>
+    <form method="dialog"><button class="btn quiet">Cancel</button></form>
+  </dialog>
+
+  <dialog id="settings-dialog">
+    <h2>Settings</h2>
+    <label for="volume">Sound volume</label>
+    <input id="volume" type="range" min="0" max="100" step="5">
+    <label class="rule"><b>3D table</b><small>Turn this off if the game feels slow on your device.</small><input type="checkbox" role="switch" id="use-3d"></label>
+    <label class="rule"><b>Full motion</b><small>Moving camera, spinning arrows, shaking and bouncing. Cards still slide when this is off.</small><input type="checkbox" role="switch" id="motion"></label>
+    <button class="btn quiet" id="end-game" hidden>End game for everyone</button>
+    <form method="dialog"><button class="btn go">Done</button></form>
+  </dialog>
+
+  <dialog id="help-dialog">
+    <h2>How to play</h2>
+    <div class="teams" role="group" aria-label="Game mode"><button data-help="classic">Classic</button><button data-help="nomercy">No Mercy</button></div>
+    <p id="help-intro"></p>
+    <dl id="help-cards"></dl>
+    <p><strong>Say UNO.</strong> When you're down to one card, hit the UNO button. If you forget, anyone can catch you and you draw 2.</p>
+    <form method="dialog"><button class="btn go">Got it</button></form>
+  </dialog>
+
+  <div id="offline" hidden role="alert"><p>Connection lost. Getting you back in&hellip;</p></div>
+  <div id="toast" role="alert" popover="manual"></div>
+  <div id="fx" aria-hidden="true"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,838 @@
+// The 3D table. The page's normal elements decide where things go on screen,
+// and this file puts real 3D objects in those places, so clicks and layout keep working.
+import * as THREE from './three.min.js';
+import { cardSvg, backSvg, ringSvg } from './art.js';
+
+const { PI, sin, cos, min, max, abs, random } = Math;
+const TABLE = 0; // layers: floor and glows, things standing on it, the cards in your hand
+const PROPS = 1;
+const HAND = 2;
+const HAND_DEPTH = 7;
+const THICK = 0.011; // about twice a real card, so edges still catch the light
+const SHEET = 0.02; // height of one layer in the deck
+const PALETTE = {
+  red: ['#ff8a1f', '#c92203', '#260301'],
+  yellow: ['#ffd940', '#cf7a00', '#2e1500'],
+  green: ['#9be33f', '#12752a', '#021a0a'],
+  blue: ['#52c1ff', '#0b4fbd', '#020c29'],
+};
+const DRAW_POWER = { draw4: 4, wild4: 4, rdraw4: 4, draw6: 6, draw10: 10 };
+
+const vec = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const turn = (x, y, z, order = 'YXZ') => new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, order));
+const easeOut = (k) => 1 - (1 - k) ** 3;
+const easeBoth = (k) => (k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2);
+
+// ---------- shapes and textures ----------
+
+/** One card: rounded, with real thickness. The texture holds the face on its left half and the back on its right. */
+function cardGeometry() {
+  const outline = [];
+  const r = 0.11;
+  for (const [cx, cy, from] of [[0.5 - r, 0.75 - r, 0], [r - 0.5, 0.75 - r, 1], [r - 0.5, r - 0.75, 2], [0.5 - r, r - 0.75, 3]]) {
+    for (let i = 0; i <= 5; i++) {
+      const a = ((from + i / 5) * PI) / 2;
+      outline.push([cx + r * cos(a), cy + r * sin(a)]);
+    }
+  }
+  const position = [];
+  const normal = [];
+  const uv = [];
+  const point = (x, y, z, n, u, v) => {
+    position.push(x, y, z);
+    normal.push(...n);
+    uv.push(u, v);
+  };
+  const h = THICK / 2;
+  outline.forEach(([x, y], i) => {
+    const [x2, y2] = outline[(i + 1) % outline.length];
+    const front = (px, py) => point(px, py, h, [0, 0, 1], (px + 0.5) / 2, py / 1.5 + 0.5);
+    front(0, 0); front(x, y); front(x2, y2);
+    const back = (px, py) => point(px, py, -h, [0, 0, -1], 0.5 + (0.5 - px) / 2, py / 1.5 + 0.5);
+    back(0, 0); back(x2, y2); back(x, y);
+    const l = Math.hypot(x2 - x, y2 - y) || 1;
+    const side = (px, py, pz) => point(px, py, pz, [(y2 - y) / l, (x - x2) / l, 0], 0.25, 0.982);
+    side(x, y, h); side(x, y, -h); side(x2, y2, -h);
+    side(x, y, h); side(x2, y2, -h); side(x2, y2, h);
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  return g;
+}
+
+function drawSvg(svg, width, height) {
+  const image = new Image();
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.replace('<svg ', `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" `))}`;
+  return image.decode().then(() => image);
+}
+
+function canvasTexture(width, height, paint) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  paint(canvas.getContext('2d'), texture);
+  return texture;
+}
+
+const softDot = () =>
+  canvasTexture(128, 128, (c) => {
+    const g = c.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, '#fff');
+    g.addColorStop(0.35, '#fff9');
+    g.addColorStop(1, '#fff0');
+    c.fillStyle = g;
+    c.fillRect(0, 0, 128, 128);
+  });
+
+/** A soft halo in the shape of a card. */
+const halo = () =>
+  canvasTexture(160, 220, (c) => {
+    c.shadowColor = '#fff';
+    c.shadowBlur = 26;
+    c.fillStyle = '#fff';
+    for (let i = 0; i < 2; i++) {
+      c.beginPath();
+      c.roundRect(30, 35, 100, 150, 13);
+      c.fill();
+    }
+  });
+
+const FLOOR_VERTEX = `varying vec2 p; void main() { p = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const FLOOR_FRAGMENT = `
+  varying vec2 p;
+  uniform vec3 hot, mid, dark; uniform float time, burst, pulse; uniform vec2 size;
+  float hash(vec2 v) { return fract(sin(dot(v, vec2(41.7, 289.3))) * 43758.5); }
+  // Shade of the triangle under a point, for the cut-glass look.
+  float facet(vec2 v) {
+    v += 0.35 * vec2(sin(v.y * 1.3), cos(v.x * 1.1));
+    vec2 g = vec2(v.x - v.y * 0.577, v.y * 1.155);
+    vec2 c = floor(g), f = fract(g);
+    return hash(c + (f.x + f.y > 1.0 ? 0.5 : 0.0));
+  }
+  void main() {
+    vec2 q = p / size;
+    float r = length(q), a = atan(q.y, q.x);
+    vec3 color = mix(hot, mid, smoothstep(0.0, 0.95, r));
+    color = mix(color, dark, smoothstep(0.8, 1.75, r));
+    float cut = facet(q * 3.6) * 0.65 + facet(q * 7.0 + 9.0) * 0.35;
+    color *= 1.0 + (cut - 0.5) * 0.75 * (1.0 - smoothstep(0.55, 1.5, r));
+    color *= 1.0 - burst * (0.16 + 0.34 * smoothstep(-0.05, 0.05, sin(a * 14.0)) * smoothstep(0.12, 0.5, r));
+    float sweep = 0.55 + 0.45 * sin(a * 2.0 - time * 0.9);
+    float ring = exp(-abs(r - 1.0) * 95.0) * (0.55 + sweep) + exp(-abs(r - 1.09) * 150.0) * 0.55 * sweep + exp(-abs(r - 1.0) * 14.0) * 0.16;
+    color += mix(hot, vec3(1.0), 0.12) * ring * (0.75 + pulse);
+    gl_FragColor = vec4(color, 0.76);
+    #include <colorspace_fragment>
+  }`;
+
+// ---------- the table ----------
+
+export function createTable({ canvas, find, moved, calm }) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  renderer.autoClear = false;
+  let ratio = min(devicePixelRatio, 2);
+  renderer.setPixelRatio(ratio);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(36, 1, 0.5, 120);
+  const still = camera.clone(); // the camera without sway or shake, used for measuring
+  const props = new THREE.Group();
+  const hand = new THREE.Group();
+  camera.add(hand);
+  scene.add(camera, props);
+
+  const sky = new THREE.HemisphereLight('#ffffff', '#d8b8a4', 1.75);
+  const lamp = new THREE.DirectionalLight('#fff6e6', 1.75);
+  lamp.position.set(-4, 12, 7);
+  sky.layers.enableAll();
+  lamp.layers.enableAll();
+  scene.add(sky, lamp);
+
+  const dot = softDot();
+  const flat = new THREE.PlaneGeometry(1, 1).rotateX(-PI / 2);
+  const glow = (color, opacity, additive = true) => {
+    const m = new THREE.Mesh(flat, new THREE.MeshBasicMaterial({
+      map: dot, color, opacity, transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    }));
+    scene.add(m);
+    return m;
+  };
+
+  const uniforms = {
+    hot: { value: new THREE.Color(PALETTE.red[0]) }, mid: { value: new THREE.Color(PALETTE.red[1]) }, dark: { value: new THREE.Color(PALETTE.red[2]) },
+    time: { value: 0 }, burst: { value: 0 }, pulse: { value: 0 }, size: { value: new THREE.Vector2(5, 5) },
+  };
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(160, 160),
+    new THREE.ShaderMaterial({ vertexShader: FLOOR_VERTEX, fragmentShader: FLOOR_FRAGMENT, uniforms, transparent: true }),
+  );
+  floor.rotation.x = -PI / 2;
+  floor.renderOrder = -10;
+  scene.add(floor);
+
+  const arrows = new THREE.Mesh(flat, new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, opacity: 0 }));
+  drawSvg(ringSvg, 512, 512).then((image) => {
+    arrows.material.map = canvasTexture(512, 512, (c) => c.drawImage(image, 0, 0));
+    arrows.material.opacity = 1;
+    arrows.material.needsUpdate = true;
+  });
+  arrows.position.y = 0.006;
+  const spinner = new THREE.Group();
+  spinner.add(arrows);
+  scene.add(spinner);
+
+  const turnGlow = glow('#ffd24a', 0);
+  const deckGlow = glow('#ffffff', 0);
+  const pileShade = glow('#000000', 0.42, false);
+  const deckShade = glow('#000000', 0.42, false);
+  const wave = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 64).rotateX(-PI / 2), new THREE.MeshBasicMaterial({ color: '#fff', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+  wave.position.y = 0.012;
+  scene.add(wave);
+
+  // Shards of light drifting over the table
+  const SHARDS = 64;
+  const shard = new THREE.BufferGeometry();
+  shard.setAttribute('position', new THREE.Float32BufferAttribute([0, 0.5, 0, -0.42, -0.3, 0, 0.36, -0.2, 0], 3));
+  const shards = new THREE.InstancedMesh(shard, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }), SHARDS);
+  shards.frustumCulled = false;
+  const drift = Array.from({ length: SHARDS }, () => ({ x: random() * 2 - 1, y: random(), z: random() * 2 - 1, size: 0.05 + random() ** 3 * 0.28, speed: 0.012 + random() * 0.03, spin: random() * 6 }));
+  scene.add(shards);
+
+  // ---------- card meshes ----------
+
+  const geometry = cardGeometry();
+  const haloGeometry = new THREE.PlaneGeometry(1.6, 2.2);
+  const haloTexture = halo();
+  const materials = new Map();
+  let look = 'classic';
+
+  function material(card, chosen) {
+    const key = card ? `${look}|${card.color}|${card.value}|${card.color === null ? chosen ?? '' : ''}` : `${look}|back`;
+    if (!materials.has(key)) {
+      const mode = look;
+      const map = canvasTexture(640, 480, (c, texture) => {
+        c.fillStyle = mode === 'nomercy' ? '#141210' : '#ffffff';
+        c.fillRect(0, 0, 640, 480);
+        const face = card ? cardSvg(card, chosen, mode) : backSvg(mode);
+        Promise.all([drawSvg(face, 320, 480), drawSvg(backSvg(mode), 320, 480)]).then(([a, b]) => {
+          c.drawImage(a, 0, 0);
+          c.drawImage(b, 320, 0);
+          texture.needsUpdate = true;
+        });
+      });
+      map.anisotropy = min(8, renderer.capabilities.getMaxAnisotropy());
+      materials.set(key, new THREE.MeshStandardMaterial({ map, roughness: 0.4 }));
+    }
+    return materials.get(key);
+  }
+
+  const setLayer = (mesh, layer) => mesh.traverse((o) => o.layers.set(layer));
+
+  function newCard(card, chosen) {
+    const mesh = new THREE.Mesh(geometry, material(card, chosen));
+    mesh.userData = {};
+    setLayer(mesh, PROPS);
+    return mesh;
+  }
+
+  /** Move a card to another group without it jumping on screen. */
+  function moveTo(mesh, group) {
+    group.attach(mesh);
+    setLayer(mesh, group === hand ? HAND : PROPS);
+  }
+
+  function drop(mesh) {
+    tweens.delete(mesh);
+    if (mesh.userData.own) mesh.material.dispose();
+    mesh.removeFromParent();
+  }
+
+  // ---------- movement ----------
+
+  const tweens = new Map();
+  const now = () => performance.now();
+
+  function go(mesh, to, { time = 260, delay = 0, arc = 0, ease = easeOut, spin = 0, done } = {}) {
+    if (calm()) arc = spin = 0; // cards still slide, without tumbling
+    const from = { p: mesh.position.clone(), q: mesh.quaternion.clone(), s: mesh.scale.x };
+    tweens.set(mesh, { from, to, start: now() + delay, time: max(1, time), arc, ease, spin, done });
+  }
+
+  const spinQ = new THREE.Quaternion();
+  const axisY = vec(0, 1, 0);
+  function stepTweens(t) {
+    for (const [mesh, w] of tweens) {
+      const k = min(1, (t - w.start) / w.time);
+      if (k < 0) continue;
+      const e = w.ease(k);
+      mesh.position.lerpVectors(w.from.p, w.to.p, e);
+      mesh.position.y += w.arc * sin(PI * e);
+      mesh.quaternion.slerpQuaternions(w.from.q, w.to.q, e);
+      if (w.spin) mesh.quaternion.multiply(spinQ.setFromAxisAngle(axisY, w.spin * (1 - e)));
+      mesh.scale.setScalar(w.from.s + (w.to.s - w.from.s) * e);
+      if (k === 1) {
+        tweens.delete(mesh);
+        w.done?.();
+      }
+    }
+  }
+
+  // ---------- turning screen places into table places ----------
+
+  let W = 1;
+  let H = 1;
+  const ray = new THREE.Raycaster();
+  const ground = new THREE.Plane(vec(0, 1, 0), 0);
+
+  function floorAt(x, y) {
+    ray.setFromCamera(new THREE.Vector2((x / W) * 2 - 1, 1 - (y / H) * 2), still);
+    return ray.ray.intersectPlane(ground, vec()) ?? vec();
+  }
+  /** World size of so many pixels at a distance from the camera. */
+  const pixels = (px, distance) => (px / H) * 2 * distance * Math.tan((still.fov * PI) / 360);
+  const centerOf = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, bottom: r.bottom, w: r.width, h: r.height };
+  };
+
+  const seats = new Map(); // seat number -> { group, cards }
+  const pile = { group: new THREE.Group(), cards: [], size: 1 };
+  const deck = { group: new THREE.Group(), cards: [], size: 1 };
+  props.add(pile.group, deck.group);
+  const mine = new Map(); // card id -> mesh
+  let game = null;
+  let slots = [];
+  let hovered = null;
+  let measured = ''; // where the page's elements were when the scene was last laid out
+
+  function measure() {
+    const parts = [canvas, find.pile(), find.deck(), ...[...seats.keys()].map((i) => find.fan(i))];
+    return parts.map((el) => {
+      const r = el?.getBoundingClientRect();
+      return r ? `${r.left | 0},${r.top | 0},${r.width | 0},${r.height | 0}` : '';
+    }).join(';');
+  }
+
+  function resize() {
+    const box = canvas.parentElement.getBoundingClientRect();
+    if (box.width === W && box.height === H) return;
+    W = box.width || 1;
+    H = box.height || 1;
+    renderer.setSize(W, H, false);
+    const tall = W < H;
+    still.aspect = camera.aspect = W / H;
+    still.fov = camera.fov = tall ? 44 : 36;
+    const tilt = tall ? 0.98 : 0.76;
+    still.position.set(0, 17 * sin(tilt), 17 * cos(tilt));
+    still.lookAt(0, 0, 0);
+    still.updateProjectionMatrix();
+    camera.updateProjectionMatrix();
+    still.updateMatrixWorld();
+  }
+
+  function layout() {
+    resize();
+    measured = measure();
+    const put = (thing, el, scale) => {
+      const c = centerOf(el);
+      thing.group.position.copy(floorAt(c.x, c.y));
+      thing.size = pixels(c.w * scale, still.position.distanceTo(thing.group.position));
+      thing.group.scale.setScalar(thing.size);
+    };
+    put(pile, find.pile(), 1.12);
+    put(deck, find.deck(), 0.86);
+
+    const middle = pile.group.position;
+    const c = centerOf(find.pile());
+    const rx = abs(floorAt(W * 0.96, c.y).x - middle.x);
+    const rz = (floorAt(W / 2, min(H * 0.84, c.y + H * 0.34)).z - floorAt(W / 2, max(H * 0.17, c.y - H * 0.3)).z) / 2;
+    floor.position.set(middle.x, 0, middle.z);
+    uniforms.size.value.set(rx, max(rz, rx * 0.6));
+    spinner.position.copy(middle);
+    spinner.scale.setScalar(pile.size * 4.1);
+    shards.position.copy(middle);
+    shards.scale.set(rx * 1.5, 6, max(rz, rx) * 1.4);
+    pileShade.position.set(middle.x + 0.1, 0.004, middle.z + 0.12);
+    pileShade.scale.setScalar(pile.size * 2.7);
+    const d = deck.group.position;
+    deckShade.position.set(d.x + 0.1, 0.004, d.z + 0.15);
+    deckShade.scale.setScalar(deck.size * 2.4);
+    deckGlow.position.set(d.x, 0.008, d.z);
+    deckGlow.scale.setScalar(deck.size * 4);
+
+    for (const [i, seat] of seats) {
+      const el = find.fan(i);
+      const box = el && centerOf(el);
+      seat.hidden = !box || box.h < 12;
+      seat.group.visible = !seat.hidden;
+      if (seat.hidden) {
+        // Cards still need somewhere to fly to.
+        const s = find.seat(i);
+        if (s) seat.group.position.copy(floorAt(centerOf(s).x, centerOf(s).y));
+        seat.group.scale.setScalar(0.01);
+        continue;
+      }
+      const p = floorAt(box.x, box.bottom);
+      seat.group.position.copy(p);
+      seat.group.scale.setScalar(pixels(box.h, still.position.distanceTo(p)) / 1.5 / 0.86);
+      // Backs face a point in front of the pile, so side players are seen at an angle.
+      seat.group.rotation.y = Math.atan2(p.x - middle.x * 0.5, p.z - (middle.z + rz * 0.75));
+    }
+  }
+
+  // ---------- where cards rest ----------
+
+  // At a big table every hand is drawn smaller, so neighbours don't run together.
+  const crowded = () => game.players.length > 7;
+
+  /** Standing in front of an opponent, faces towards them. */
+  function seatSlot(i, n) {
+    const off = i - (n - 1) / 2;
+    const step = crowded() ? 0.24 : game.players.length > 4 ? min(0.3, 1.5 / max(1, n)) : min(0.36, (W < H && game.players.length > 3 ? 1.7 : 2.9) / max(1, n));
+    return { p: vec(off * step, 0.76 - off * off * 0.004, -abs(off) * 0.05 + i * 0.035), q: turn(0.13, 0, -off * 0.035), s: 1 };
+  }
+
+  const pileSlot = (card, level) => ({
+    p: vec((((card.id * 13) % 11) - 5) * 0.045, 0.02 + level * THICK * 1.15, (((card.id * 29) % 11) - 5) * 0.045),
+    q: turn(-PI / 2, ((((card.id * 47) % 60) - 30) * PI) / 180, 0),
+    s: 1,
+  });
+
+  const deckTop = () => ({ p: vec(0, 0.03 + deck.cards.length * SHEET, 0), q: turn(PI / 2, PI + 0.12, 0), s: 1 });
+
+  function handSlot(slot) {
+    const lift = slot.id === hovered && slot.can ? 26 : slot.fresh ? 18 : 0;
+    const depth = HAND_DEPTH - slot.order * 0.02 - (lift ? 0.35 : 0);
+    const unit = pixels(1, depth);
+    return {
+      p: vec((slot.x - W / 2) * unit, (H / 2 - slot.y + lift) * unit, -depth),
+      q: turn(lift ? -0.2 : -0.07, 0, (-slot.angle * PI) / 180),
+      s: slot.w * unit,
+    };
+  }
+
+  function styleHandCard(mesh, slot) {
+    if (!mesh.userData.own) {
+      // Your cards are dimmed one by one, so each needs its own material.
+      mesh.material = mesh.material.clone();
+      mesh.userData.own = true;
+      const ring = new THREE.Mesh(haloGeometry, new THREE.MeshBasicMaterial({ map: haloTexture, color: '#ffe27a', transparent: true, depthWrite: false }));
+      ring.position.z = -0.03;
+      ring.layers.set(HAND);
+      mesh.add(ring);
+      mesh.userData.ring = ring;
+    }
+    mesh.userData.shade = slot.can || game.winner !== null ? 1 : 0.2;
+    mesh.userData.ring.visible = slot.can && game.winner === null;
+    mesh.renderOrder = slot.order;
+  }
+
+  /** A card that used to be in your hand and now lies on the table for everyone. */
+  function unstyle(mesh, card, chosen) {
+    if (mesh.userData.own) {
+      mesh.material.dispose();
+      mesh.remove(mesh.userData.ring);
+      mesh.userData = {};
+    }
+    mesh.material = material(card, chosen);
+    mesh.renderOrder = 0;
+  }
+
+  // ---------- effects ----------
+
+  let shake = 0;
+  let swoop = 0;
+  function boom(power) {
+    shake = max(shake, power * 0.035);
+    wave.userData.start = now();
+    wave.userData.size = pile.size * (2 + power * 0.7);
+    uniforms.pulse.value = min(2, power * 0.25);
+  }
+
+  // ---------- following the game ----------
+
+  function clear() {
+    for (const seat of seats.values()) {
+      seat.cards.forEach(drop);
+      seat.group.removeFromParent();
+    }
+    seats.clear();
+    for (const mesh of mine.values()) drop(mesh);
+    mine.clear();
+    pile.cards.splice(0).forEach((c) => drop(c.mesh));
+    deck.cards.splice(0).forEach(drop);
+    for (const mesh of [...props.children, ...hand.children]) if (mesh.isMesh) drop(mesh);
+  }
+
+  function stackDeck(count) {
+    const layers = count ? min(32, max(1, Math.ceil(count / 4))) : 0;
+    while (deck.cards.length > layers) drop(deck.cards.pop());
+    while (deck.cards.length < layers) {
+      const mesh = newCard(null);
+      const i = deck.cards.length;
+      mesh.scale.set(1, 1, 1.45);
+      mesh.position.set(sin(i * 5) * 0.014, 0.012 + i * SHEET, cos(i * 3) * 0.014);
+      mesh.quaternion.copy(turn(PI / 2, PI + 0.12 + sin(i * 7) * 0.02, 0));
+      deck.group.add(mesh);
+      deck.cards.push(mesh);
+    }
+  }
+
+  function fromDeck(card) {
+    const mesh = newCard(card);
+    const top = deckTop();
+    mesh.position.copy(top.p);
+    mesh.quaternion.copy(top.q);
+    deck.group.add(mesh);
+    return mesh;
+  }
+
+  function toPile(mesh, card, chosen, options = {}) {
+    moveTo(mesh, pile.group);
+    unstyle(mesh, card, chosen);
+    pile.cards.push({ id: card.id, mesh });
+    while (pile.cards.length > 16) {
+      drop(pile.cards.shift().mesh);
+      pile.cards.forEach((c) => (c.mesh.position.y -= THICK * 1.15));
+    }
+    go(mesh, pileSlot(card, pile.cards.length), { time: 460, arc: 1.3, ease: easeBoth, spin: PI * 2, ...options });
+  }
+
+  /** Extra cards that disappear under the pile. */
+  function sweepUnder(mesh, delay) {
+    moveTo(mesh, pile.group);
+    go(mesh, { p: vec(0, 0.02, 0), q: turn(-PI / 2, random() * 3, 0), s: 1 }, { time: 420, delay, arc: 0.9, ease: easeBoth, done: () => drop(mesh) });
+  }
+
+  function update(next, events, newSlots) {
+    const fresh = !game || events.some((e) => e.type === 'deal') || next.players.length !== game.players.length || next.mode !== look;
+    look = next.mode;
+    const me = next.seat;
+    if (fresh) {
+      clear();
+      if (events.some((e) => e.type === 'deal')) swoop = 1;
+    }
+    game = next;
+    slots = newSlots;
+    next.players.forEach((_, i) => {
+      if (i === me || seats.has(i)) return;
+      const seat = { group: new THREE.Group(), cards: [] };
+      seats.set(i, seat);
+      props.add(seat.group);
+    });
+    stackDeck(next.deck);
+    layout();
+    scene.updateMatrixWorld(true);
+
+    let at = 0;
+    const arriving = {}; // seat -> when its new cards leave the deck
+    let handOrigins = []; // cards passed to you by a 7 or 0
+    const dealt = events.some((e) => e.type === 'deal');
+
+    // 1. What happened
+    for (const e of events) {
+      if (e.type === 'play') {
+        let mesh = e.seat === me ? mine.get(e.card.id) : seats.get(e.seat)?.cards.pop();
+        if (e.seat === me) mine.delete(e.card.id);
+        if (!mesh) {
+          mesh = newCard(e.card);
+          (seats.get(e.seat)?.group ?? pile.group).add(mesh);
+        }
+        const power = DRAW_POWER[e.card.value] ?? 0;
+        toPile(mesh, e.card, e.color, { done: () => boom(power || 0.6) });
+        at = 430;
+      } else if (e.type === 'discard') {
+        const seat = seats.get(e.seat);
+        for (let i = 0; seat && i < e.count && seat.cards.length; i++) sweepUnder(seat.cards.pop(), 60 + i * 60);
+      } else if (e.type === 'swap' || e.type === 'rotate') {
+        handOrigins = passHands(e, me);
+        at += 300;
+      } else if (['draw', 'penalty', 'caught', 'roulette'].includes(e.type)) {
+        arriving[e.seat] = at;
+        at += min(e.count ?? e.cards.length, 8) * 90;
+      } else if (e.type === 'out') {
+        const cards = e.seat === me ? [...mine.values()] : seats.get(e.seat).cards.splice(0);
+        if (e.seat === me) mine.clear();
+        cards.forEach((mesh, i) => scatter(mesh, at + 350 + i * 15));
+      }
+    }
+
+    // 2. Make every hand match the real one
+    let order = 0;
+    for (const [i, seat] of seats) {
+      const want = min(next.players[i].count, crowded() ? 5 : 12);
+      while (seat.cards.length > want) sweepUnder(seat.cards.pop(), 0);
+      const had = seat.cards.length;
+      for (let c = 0; c < want; c++) {
+        const isNew = c >= had;
+        const mesh = isNew ? fromDeck(null) : seat.cards[c];
+        if (isNew) {
+          moveTo(mesh, seat.group);
+          seat.cards.push(mesh);
+        }
+        const slot = seatSlot(c, want);
+        if (fresh && !dealt) place(mesh, slot);
+        else if (isNew) go(mesh, slot, { time: 430, delay: dealt ? 700 + c * 110 + order * 35 : (arriving[i] ?? at) + (c - had) * 90, arc: 1.1, ease: easeBoth });
+        else if (mesh.userData.travelling) finishTrip(mesh, slot, at);
+        else settle(mesh, slot, 240);
+      }
+      order++;
+    }
+
+    const wanted = new Set(newSlots.map((s) => s.id));
+    for (const [id, mesh] of mine) {
+      if (wanted.has(id)) continue;
+      mine.delete(id);
+      sweepUnder(mesh, 60);
+    }
+    let count = 0;
+    for (const slot of newSlots) {
+      let mesh = mine.get(slot.id);
+      const isNew = !mesh;
+      if (isNew) {
+        const origin = handOrigins.shift();
+        mesh = origin ?? fromDeck(slot.card);
+        mesh.material = material(slot.card);
+        moveTo(mesh, hand);
+        mine.set(slot.id, mesh);
+        const delay = dealt ? 700 + count * 110 : origin ? at - 250 + count * 25 : (arriving[me] ?? 0) + count * 90;
+        styleHandCard(mesh, slot);
+        if (fresh && !dealt) place(mesh, handSlot(slot));
+        else go(mesh, handSlot(slot), { time: 520, delay, ease: easeBoth, arc: 0.5 });
+        count++;
+      } else {
+        styleHandCard(mesh, slot);
+        settle(mesh, handSlot(slot), 200);
+      }
+    }
+    handOrigins.forEach(drop);
+
+    // 3. The pile (after a reload there is nothing to animate)
+    const top = next.pile.at(-1);
+    if (pile.cards.at(-1)?.id !== top.id) {
+      pile.cards.splice(0).forEach((c) => drop(c.mesh));
+      next.pile.forEach((card, i) => {
+        const mesh = newCard(card, card === top ? next.color : null);
+        pile.group.add(mesh);
+        place(mesh, pileSlot(card, i + 1));
+        pile.cards.push({ id: card.id, mesh });
+      });
+    }
+    pile.cards.at(-1).mesh.material = material(top, next.color);
+  }
+
+  function place(mesh, slot) {
+    tweens.delete(mesh);
+    mesh.position.copy(slot.p);
+    mesh.quaternion.copy(slot.q);
+    mesh.scale.setScalar(slot.s);
+  }
+
+  /** Move over a little, or if the card is still flying in, just correct where it lands. */
+  function settle(mesh, slot, time) {
+    const flight = tweens.get(mesh);
+    if (flight?.time > 400) flight.to = slot;
+    else go(mesh, slot, { time });
+  }
+
+  function finishTrip(mesh, slot, at) {
+    mesh.userData.travelling = false;
+    go(mesh, slot, { time: 650, delay: max(0, at - 300), arc: 1.6, ease: easeBoth });
+  }
+
+  /** Hands change owner. Returns the cards now flying to you. */
+  function passHands(e, me) {
+    const n = game.players.length;
+    const goesTo = new Map();
+    if (e.type === 'swap') goesTo.set(e.seat, e.target).set(e.target, e.seat);
+    else {
+      game.players.forEach((p, i) => {
+        if (p.out) return;
+        let to = i;
+        do to = (to + e.dir + n) % n;
+        while (game.players[to].out);
+        goesTo.set(i, to);
+      });
+    }
+    const bundles = [...goesTo].map(([from, to]) => {
+      const cards = from === me ? [...mine.values()] : seats.get(from).cards.splice(0);
+      if (from === me) mine.clear();
+      return { from, to, cards };
+    });
+    let toMe = [];
+    for (const { from, to, cards } of bundles) {
+      if (to === me) {
+        toMe = cards;
+        continue;
+      }
+      const seat = seats.get(to);
+      for (const mesh of cards) {
+        moveTo(mesh, seat.group);
+        if (from === me) unstyle(mesh, null);
+        mesh.userData.travelling = true;
+        seat.cards.push(mesh);
+      }
+    }
+    return toMe;
+  }
+
+  /** Knocked out: the whole hand is thrown off the table. */
+  function scatter(mesh, delay) {
+    moveTo(mesh, props);
+    const away = mesh.position.clone().sub(pile.group.position).setY(0).normalize();
+    const to = mesh.position.clone().addScaledVector(away, 5 + random() * 5).add(vec((random() - 0.5) * 6, -4, (random() - 0.5) * 3));
+    go(mesh, { p: to, q: turn(random() * 9, random() * 9, random() * 9), s: mesh.scale.x }, { time: 1150, delay, arc: 4 + random() * 3, ease: (k) => k, done: () => drop(mesh) });
+  }
+
+  // ---------- drawing a frame ----------
+
+  let sway = { x: 0, y: 0 };
+  let aim = { x: 0, y: 0 };
+  addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'mouse') aim = { x: (e.clientX / innerWidth) * 2 - 1, y: (e.clientY / innerHeight) * 2 - 1 };
+  });
+
+  const paint = new THREE.Color();
+  const matrix = new THREE.Matrix4();
+  const spot = vec();
+  let last = now();
+  let slow = 0;
+  let frames = 0;
+
+  function frame() {
+    if (!canvas.offsetParent && getComputedStyle(canvas).display === 'none') return;
+    const t = now();
+    const gap = (t - last) / 1000;
+    const dt = min(0.1, gap);
+    last = t;
+    if (!game || W < 2) return;
+    // The page can move without telling us (fonts loading, a badge appearing).
+    if (++frames % 12 === 0 && measure() !== measured) moved();
+    // Weak device: draw fewer pixels rather than stutter. Very long gaps only mean the window is in the background.
+    slow = gap > 0.4 ? 0 : gap > 0.034 ? slow + 1 : max(0, slow - 0.5);
+    if (slow > 45 && ratio > 1) {
+      ratio = max(1, ratio - 0.5);
+      renderer.setPixelRatio(ratio);
+      slow = 0;
+    }
+    stepTweens(t);
+    const ease = 1 - 0.002 ** dt;
+    const quiet = calm();
+
+    const colors = PALETTE[game.color];
+    ['hot', 'mid', 'dark'].forEach((k, i) => uniforms[k].value.lerp(paint.set(colors[i]), ease));
+    uniforms.burst.value += ((look === 'nomercy' ? 1 : 0) - uniforms.burst.value) * ease;
+    uniforms.pulse.value *= 1 - ease * 0.6;
+    if (!quiet) uniforms.time.value += dt;
+    shards.material.color.copy(uniforms.hot.value);
+
+    spinner.scale.x += (pile.size * 4.1 * game.dir - spinner.scale.x) * ease;
+    if (!quiet) arrows.rotation.y -= dt * 0.55;
+
+    // Whose turn it is
+    const playing = game.winner === null;
+    const seat = seats.get(game.turn);
+    turnGlow.material.opacity += ((playing && seat && !seat.hidden ? 0.75 + 0.2 * sin(t / 260) : 0) - turnGlow.material.opacity) * ease;
+    if (seat) {
+      turnGlow.position.copy(seat.group.position).setY(0.009);
+      turnGlow.scale.setScalar(seat.group.scale.x * 5.2);
+    }
+    for (const [i, s] of seats) {
+      const active = playing && i === game.turn && !quiet;
+      s.group.position.y += ((active ? abs(sin(t / 230)) * 0.13 * s.group.scale.x : 0) - s.group.position.y) * min(1, ease * 3);
+    }
+    const hot = playing && game.canDraw && !game.playable.length;
+    deckGlow.material.opacity += ((hot ? 0.75 + 0.25 * sin(t / 180) : 0) - deckGlow.material.opacity) * ease;
+    deck.group.position.y += ((hot && !quiet ? abs(sin(t / 260)) * 0.16 : 0) - deck.group.position.y) * min(1, ease * 3);
+
+    for (const mesh of mine.values()) {
+      const c = mesh.material.color;
+      c.setScalar(c.r + (mesh.userData.shade - c.r) * min(1, ease * 1.6));
+      mesh.userData.ring.material.opacity = 0.72 + 0.28 * sin(t / 240);
+    }
+
+    const age = (t - (wave.userData.start ?? -1e4)) / 650;
+    wave.material.opacity = age < 1 && !quiet ? 0.75 * (1 - age) : 0;
+    wave.position.set(pile.group.position.x, 0.012, pile.group.position.z);
+    wave.scale.setScalar(max(0.01, (wave.userData.size ?? 1) * easeOut(min(1, max(0, age)))));
+
+    drift.forEach((d, i) => {
+      if (!quiet) d.y = (d.y + d.speed * dt * 2) % 1;
+      matrix.makeRotationFromEuler(new THREE.Euler(d.spin + t / 2600, d.spin * 2 + t / 1900, d.spin));
+      const fade = d.size * sin(PI * d.y);
+      matrix.scale(spot.set(fade, fade, fade));
+      matrix.elements[12] = 0;
+      // The group is stretched to the table, so undo that for the shard itself.
+      for (let c = 0; c < 3; c++) {
+        matrix.elements[c * 4] /= shards.scale.x;
+        matrix.elements[c * 4 + 1] /= shards.scale.y;
+        matrix.elements[c * 4 + 2] /= shards.scale.z;
+      }
+      matrix.setPosition(d.x, d.y, d.z);
+      shards.setMatrixAt(i, matrix);
+    });
+    shards.instanceMatrix.needsUpdate = true;
+
+    // Camera: a little life, a swoop when a game starts, a kick for heavy cards
+    sway.x += (aim.x - sway.x) * ease * 0.5;
+    sway.y += (aim.y - sway.y) * ease * 0.5;
+    if (quiet) swoop = shake = sway.x = sway.y = 0;
+    swoop = max(0, swoop - dt / 1.5);
+    shake *= 0.06 ** dt;
+    const s = easeBoth(swoop);
+    camera.position.copy(still.position);
+    camera.position.x += sway.x * 0.35 + (random() - 0.5) * shake + s * 9;
+    camera.position.y += sway.y * -0.18 + (random() - 0.5) * shake + s * 9;
+    camera.position.z += s * 6;
+    camera.lookAt(0, 0, 0);
+
+    // Mirror image first, then the see-through floor over it, then the real things.
+    renderer.setClearColor(uniforms.mid.value.clone().lerp(uniforms.dark.value, 0.35));
+    renderer.clear();
+    props.scale.y = -1;
+    camera.layers.set(PROPS);
+    renderer.render(scene, camera);
+    props.scale.y = 1;
+    camera.layers.set(TABLE);
+    renderer.render(scene, camera);
+    camera.layers.set(PROPS);
+    renderer.render(scene, camera);
+    renderer.clearDepth();
+    camera.layers.set(HAND);
+    renderer.render(scene, camera);
+  }
+  renderer.setAnimationLoop(frame);
+
+  return {
+    update,
+    /** The mouse or keyboard focus is on one of your cards. */
+    hover(id) {
+      if (id === hovered) return;
+      const changed = [hovered, id];
+      hovered = id;
+      for (const slot of slots) {
+        const mesh = mine.get(slot.id);
+        if (mesh && changed.includes(slot.id) && !(tweens.get(mesh)?.time > 400)) go(mesh, handSlot(slot), { time: 170 });
+      }
+    },
+    refuse(id) {
+      const mesh = mine.get(id);
+      const slot = slots.find((x) => x.id === id);
+      if (!mesh || tweens.has(mesh)) return;
+      const rest = handSlot(slot);
+      const side = { ...rest, p: rest.p.clone().add(vec(0.12, 0, 0)) };
+      go(mesh, side, { time: 260, ease: (k) => sin(k * PI * 4) * (1 - k), done: () => place(mesh, handSlot(slot)) });
+    },
+    forget() {
+      clear();
+      game = null;
+    },
+    dispose() {
+      renderer.setAnimationLoop(null);
+      renderer.dispose();
+    },
+  };
+}

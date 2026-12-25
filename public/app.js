@@ -1,0 +1,930 @@
+import { cardSvg, backSvg, cardLabel, avatarSvg, randomAvatar, iconSvg, ringSvg, setLook, HEX } from './art.js';
+import { sound, getVolume, setVolume } from './sound.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+// Calm play: cards still slide, but nothing shakes, spins or swoops.
+// Follows the device's own setting until the player picks one here.
+const wantsCalm = matchMedia('(prefers-reduced-motion: reduce)');
+const calm = {
+  get matches() {
+    const choice = localStorage.getItem('wonky:motion');
+    return choice ? choice === 'off' : wantsCalm.matches;
+  },
+};
+const showMotion = () => document.body.classList.toggle('calm', calm.matches);
+showMotion();
+wantsCalm.addEventListener('change', showMotion);
+const EMOTES = ['😂', '😭', '😡', '😎', '👀', '🔥', '🤡', '👏'];
+const MODES = {
+  classic: ['Classic', 'The game everyone knows, with the house rules you like.'],
+  nomercy: ['No Mercy', 'Brutal cards up to +10. Stack them. Hold 25 cards and you\'re out.'],
+};
+const RULES = {
+  stacking: ['Stacking', 'Answer a +2 with a +2, or a +4 with a +4, to pass the total on.'],
+  jumpIn: ['Jump in', 'Play an identical card at any time, even when it isn\'t your turn.'],
+  sevenZero: ['7-0', 'A 7 swaps your hand with someone. A 0 passes every hand along.'],
+  drawToPlay: ['Draw to play', 'Keep drawing until you get a card you can play.'],
+  forcePlay: ['Force play', 'If you draw a card you can play, you have to play it.'],
+};
+
+const me = {
+  name: localStorage.getItem('wonky:name') ?? '',
+  avatar: localStorage.getItem('wonky:avatar') ?? randomAvatar(),
+};
+let state = null; // latest room message
+let chat = [];
+let unread = 0;
+let session = JSON.parse(sessionStorage.getItem('wonky:seat') ?? 'null'); // { code, token }
+let info = {};
+
+// ---------- 3D table ----------
+
+let table = null; // stays null when 3D is off or not supported, and the flat table is used
+let loading3d = false;
+let handSlots = [];
+
+// Fetch the 3D files right away, so they are ready by the time a game starts, even on a slow connection.
+if (localStorage.getItem('wonky:3d') !== 'off') {
+  for (const href of ['./table3d.js', './three.min.js']) document.head.append(Object.assign(document.createElement('link'), { rel: 'modulepreload', href }));
+}
+
+async function start3d() {
+  if (table || loading3d || localStorage.getItem('wonky:3d') === 'off') return;
+  loading3d = true;
+  try {
+    const { createTable } = await import('./table3d.js');
+    table = createTable({
+      canvas: $('#stage'),
+      moved: () => refit(),
+      calm: () => calm.matches,
+      find: { pile: () => $('#pile'), deck: () => $('#deck'), seat: (i) => $(`.seat[data-seat="${i}"]`), fan: (i) => $(`.seat[data-seat="${i}"] .fan`) },
+    });
+    document.body.classList.add('three');
+    if (state?.game) {
+      state.events = [];
+      renderGame();
+    }
+  } catch (err) {
+    console.warn('3D is not available, using the flat table.', err);
+  }
+  loading3d = false;
+}
+
+const sync3d = (events) => table?.update(state.game, events, handSlots);
+
+// ---------- connection ----------
+
+let ws;
+let retry = 0;
+let queue = [];
+const hello = () => ({ t: 'hello', name: me.name || 'Player', avatar: me.avatar });
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => {
+    retry = 0;
+    $('#offline').hidden = true;
+    ws.send(JSON.stringify(hello()));
+    if (session) ws.send(JSON.stringify({ t: 'join', ...session }));
+    for (const m of queue.splice(0)) ws.send(JSON.stringify(m));
+  };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    receive[m.t]?.(m);
+  };
+  ws.onclose = () => {
+    if (state) $('#offline').hidden = false;
+    setTimeout(connect, Math.min(5000, 400 * 2 ** retry++));
+  };
+}
+
+function send(msg) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+  else if (['create', 'join', 'list'].includes(msg.t)) queue.push(msg);
+}
+
+const receive = {
+  joined(m) {
+    session = { code: m.code, token: m.token };
+    sessionStorage.setItem('wonky:seat', JSON.stringify(session));
+    localStorage.setItem('wonky:last', JSON.stringify(session));
+    history.replaceState(null, '', `?room=${m.code}`);
+    chat = m.chat;
+    unread = 0;
+    renderChat();
+    $$('dialog[open]').forEach((d) => d.close());
+  },
+  room(m) {
+    const before = state;
+    const from = m.events.length ? seatPoints(before) : null;
+    state = m;
+    render(before);
+    if (from) playEvents(m, from);
+  },
+  chat({ line }) {
+    chat.push(line);
+    if (line.id && line.id !== state?.you && !$('#game').hidden && $('#drawer').hidden) {
+      unread++;
+      sound('pop');
+      const i = state.game?.players.findIndex((p) => p.id === line.id) ?? -1;
+      if (i >= 0) shout(seatEl(i), line.text.length > 26 ? `${line.text.slice(0, 25)}…` : line.text, { size: 1.15, hold: 2600 });
+    }
+    renderChat();
+  },
+  emote({ id, emote }) {
+    const i = state?.game?.players.findIndex((p) => p.id === id) ?? -1;
+    if (i < 0) return;
+    sound('pop');
+    floatEmote(seatEl(i), emote);
+  },
+  list: ({ rooms }) => renderPublic(rooms),
+  error(m) {
+    if (m.about === 'join' && state) return goHome('That room has closed.'); // the server restarted
+    if (m.about === 'join') showMenu();
+    toast(m.message);
+  },
+  left: () => goHome(),
+  kicked: () => goHome('The host removed you from the room.'),
+  replaced: () => goHome('This room is now open in another tab.'),
+};
+
+function forget() {
+  session = null;
+  sessionStorage.removeItem('wonky:seat');
+  history.replaceState(null, '', location.pathname);
+}
+
+/** Drop any invite or old seat and offer the normal menu. */
+function showMenu() {
+  forget();
+  $('#invited').hidden = true;
+  $('#menu').hidden = false;
+}
+
+function goHome(message) {
+  showMenu();
+  state = null;
+  chat = [];
+  $$('dialog[open]').forEach((d) => d.close());
+  render();
+  if (message) toast(message);
+}
+
+let toastTimer;
+function toast(text) {
+  const el = $('#toast');
+  el.textContent = text;
+  if (el.matches(':popover-open')) el.hidePopover();
+  el.showPopover(); // popovers sit above open dialogs
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.hidePopover(), 3800);
+}
+
+// ---------- screens ----------
+
+function render(before) {
+  const screen = !state ? 'home' : state.game ? 'game' : 'lobby';
+  for (const s of ['home', 'lobby', 'game']) $(`#${s}`).hidden = s !== screen;
+  const live = screen === 'game' && state.game.winner === null;
+  document.body.dataset.color = screen === 'game' ? state.game.color : 'red';
+  dressTable(screen === 'home' ? 'classic' : state.game?.mode ?? state.mode);
+  $('#end-game').hidden = !(live && isHost());
+  if (screen === 'lobby') renderLobby();
+  if (screen !== 'home') start3d();
+  if (screen === 'game') renderGame(before);
+  else {
+    table?.forget();
+    $('#drawer').hidden = true;
+    document.title = state ? `Room ${state.code} | Uno Bob` : 'Uno Bob';
+    for (const el of $$('.card', $('#hand'))) el.remove();
+  }
+}
+
+/** Swap the deck art and the background when the game mode changes. */
+function dressTable(mode) {
+  if (document.body.dataset.mode === mode) return;
+  document.body.dataset.mode = mode;
+  setLook(mode);
+  $('#deck').innerHTML = backSvg();
+  for (const el of $$('.card', $('#hand'))) el.remove();
+}
+
+const isHost = () => state.members.find((m) => m.id === state.you)?.host;
+
+const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+const inviteBase = () => info.publicUrl ?? (isLocal ? info.lanUrl : null) ?? location.origin;
+const inviteLink = () => `${inviteBase()}/?room=${state.code}`;
+
+function renderLobby() {
+  const host = isHost();
+  const { members, rules, teamSize } = state;
+  const boss = members.find((m) => m.host);
+  $('#lobby-title').textContent = `${boss?.name ?? 'Your'}'s room`;
+  $('#code').textContent = state.code;
+  $('#count').textContent = `${members.length} of ${state.max}`;
+  const wifiOnly = /^https?:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|localhost|127\.)/.test(inviteBase());
+  $('#invite-hint').textContent = wifiOnly
+    ? 'This link works on your Wi-Fi only. To play with friends in other places, start the game with "Play Online" instead.'
+    : 'Send the link to your friends. It opens this room straight away.';
+
+  const present = members.filter((m) => m.connected).length;
+  const teams = present / teamSize;
+  $('#people').innerHTML =
+    members
+      .map((m) => {
+        const note = [m.id === state.you && 'You', m.host && 'Host', m.bot && 'Bot', !m.connected && 'Away', m.wins && `${m.wins} ${m.wins === 1 ? 'win' : 'wins'}`].filter(Boolean).join(', ');
+        const kick = host && m.id !== state.you ? `<button class="kick" data-kick="${m.id}" aria-label="Remove ${esc(m.name)}">&times;</button>` : '';
+        return `<li class="${m.connected ? '' : 'away'}"><div class="face">${avatarSvg(m.avatar)}</div>${esc(m.name)}<small>${note}</small>${kick}</li>`;
+      })
+      .join('') + (host && members.length < state.max ? '<li><button class="add-bot" id="add-bot" aria-label="Add a bot">+</button><small>Add a bot</small></li>' : '');
+
+  const off = host ? '' : 'disabled';
+  const focused = document.activeElement?.dataset?.key;
+  const brutal = state.mode === 'nomercy';
+  $('#modes').innerHTML = Object.entries(MODES)
+    .map(([key, [name, text]]) => `<button data-key="mode-${key}" data-mode="${key}" aria-pressed="${state.mode === key}" ${off}><span class="mini">${backSvg(key)}</span><b>${name}</b><small>${text}</small></button>`)
+    .join('');
+  $('#rules').innerHTML =
+    `<div class="teams" role="group" aria-label="Teams">${['Solo', 'Teams of 2', 'Teams of 3'].map((t, i) => `<button data-key="t${i}" data-team="${i + 1}" aria-pressed="${teamSize === i + 1}" ${off}>${t}</button>`).join('')}</div>` +
+    Object.entries(RULES)
+      .filter(([key]) => !brutal || key === 'jumpIn')
+      .map(([key, [name, text]]) => `<label class="rule"><b>${name}</b><small>${text}</small><input type="checkbox" role="switch" data-key="${key}" data-rule="${key}" ${rules[key] ? 'checked' : ''} ${off}></label>`)
+      .join('') +
+    (brutal ? '<div class="rule fixed"><b>Always on</b><small>Stacking any draw card of equal or higher value, 7-0, draw to play and force play.</small></div>' : '') +
+    `<label class="rule"><b>Public room</b><small>Anyone can find and join it, not only people with the code.</small><input type="checkbox" role="switch" data-key="public" id="is-public" ${state.isPublic ? 'checked' : ''} ${off}></label>`;
+  if (focused) $(`#lobby [data-key="${focused}"]`)?.focus();
+
+  const problem =
+    present < 2 ? 'Invite a friend or add a bot to start.'
+    : teamSize > 1 && (!Number.isInteger(teams) || teams < 2) ? `Teams of ${teamSize} need ${teamSize * 2}, ${teamSize * 3} or ${teamSize * 4} players. You have ${present}.`
+    : '';
+  $('#start').hidden = !host;
+  $('#start').disabled = !!problem;
+  $('#start-hint').textContent = problem || (host ? '' : `Waiting for ${boss?.name ?? 'the host'} to start.`);
+}
+
+function renderPublic(rooms) {
+  $('#public-list').innerHTML = rooms.length
+    ? rooms.map((r) => `<li><button data-room="${r.code}"><span>${esc(r.host)}'s room${r.playing ? ' (playing)' : ''}<small>${MODES[r.mode][0]}</small></span><span>${r.players} of ${r.max}</span></button></li>`).join('')
+    : '<li>No public rooms are open right now. Create one and others can find it here.</li>';
+}
+
+function renderChat() {
+  for (const log of $$('.chat-log')) {
+    log.innerHTML = chat.map((l) => (l.from ? `<p><b>${esc(l.from)}</b> ${esc(l.text)}</p>` : `<p class="note">${esc(l.text)}</p>`)).join('');
+    log.scrollTop = log.scrollHeight;
+  }
+  $('#chat-toggle .badge')?.remove();
+  if (unread) $('#chat-toggle').insertAdjacentHTML('beforeend', `<span class="badge">${unread}</span>`);
+}
+
+// ---------- the table ----------
+
+const seatEl = (i) => (i === state.game.seat ? $('#me') : $(`.seat[data-seat="${i}"]`));
+const teamName = (p) => (state.game.teamSize > 1 ? `<span class="team">Team ${'ABCDEF'[p.team]}</span>` : '');
+
+/** In No Mercy the count turns red as someone gets close to the limit. */
+function countBox(p) {
+  const { limit } = state.game;
+  const near = limit && p.count >= limit - 7;
+  return `<div class="count ${near ? 'near' : ''}" aria-label="${p.count} cards${limit ? `, out at ${limit}` : ''}">${p.count}</div>`;
+}
+
+function timerBar(i) {
+  const g = state.game;
+  const m = state.members.find((x) => x.id === g.players[i].id);
+  if (g.turn !== i || g.winner !== null || !m || m.bot || !m.connected) return '';
+  return `<span class="timer" style="--t:${state.turnMs}ms;animation-duration:${state.turnMs}ms;animation-delay:${state.msLeft - state.turnMs}ms"></span>`;
+}
+
+function renderGame(before) {
+  const g = state.game;
+  const { players, seat } = g;
+  const n = players.length;
+  const over = g.winner !== null;
+  const myTurn = g.turn === seat && !over;
+  const awayIds = new Set(players.map((p) => p.id));
+  for (const m of state.members) if (m.connected) awayIds.delete(m.id);
+  $('#game').classList.toggle('over', over);
+
+  // Opponents sit around the table in turn order, starting on my left.
+  const others = Array.from({ length: seat < 0 ? n : n - 1 }, (_, i) => (Math.max(seat, -1) + 1 + i) % n);
+  const crowd = others.length > 6;
+  $('#seats').className = crowd ? 'crowd' : others.length > 3 ? 'many' : '';
+  $('#seats').innerHTML = others
+    .map((i, k) => {
+      const p = players[i];
+      const angle = Math.PI * (others.length === 1 ? 0.5 : 1 - k / (others.length - 1));
+      const x = 50 + 41 * Math.cos(angle);
+      const y = crowd ? 56 - 43 * Math.sin(angle) : 46 - 30 * Math.sin(angle);
+      // 3D: names go around the outside, the standing cards further in.
+      const sin = Math.sin(angle);
+      const px = 50 + 43 * Math.cos(angle);
+      const fx = 50 + (crowd ? 31 : 35.5) * Math.cos(angle);
+      const plateY = crowd ? 57 - 49 * sin : 31 - 22.5 * sin;
+      const fanY = crowd ? 65 - 36 * sin : 59 - 31 * sin;
+      const shown = Math.min(p.count, 9);
+      const fan = Array.from({ length: shown }, (_, c) => {
+        const off = c - (shown - 1) / 2;
+        return `<i style="--r:${off * 5}deg;--dy:${off * off * 0.9}px">${backSvg()}</i>`;
+      }).join('');
+      return `<div class="seat ${g.turn === i && !over ? 'turn' : ''} ${awayIds.has(p.id) ? 'away' : ''} ${p.out ? 'out' : ''}" data-seat="${i}" style="--x:${x}%;--y:${y}%;--px:${px}%;--py:${plateY}%;--fs:${(1 - 0.24 * sin).toFixed(2)};--fx:${(fx - px).toFixed(2)}vw;--fy:${(fanY - plateY).toFixed(2)}dvh">
+        <div class="who"><div class="plate">${teamName(p)}${esc(p.name)}${timerBar(i)}</div>
+        <div class="face">${avatarSvg(p.avatar)}${p.uno ? '<span class="tag">UNO</span>' : ''}${p.out ? '<span class="tag">OUT</span>' : ''}${p.catchable && seat >= 0 ? `<button class="catch" data-catch="${i}">Catch!</button>` : ''}</div>
+        ${countBox(p)}</div><div class="fan">${fan}</div></div>`;
+    })
+    .join('');
+
+  const mine = players[seat];
+  $('#me').hidden = !mine;
+  if (mine) {
+    const open = !!$('#emotes');
+    $('#me').className = `${myTurn ? 'turn' : ''} ${mine.out ? 'out' : ''}`;
+    $('#me').innerHTML = `<div class="who"><div class="plate">${teamName(mine)}${esc(mine.name)}${timerBar(seat)}</div>
+      <div class="face">${avatarSvg(mine.avatar)}${mine.uno ? '<span class="tag">UNO</span>' : ''}${mine.out ? '<span class="tag">OUT</span>' : ''}</div>
+      <div class="side">${countBox(mine)}<button id="emote" aria-label="Send an emote" aria-expanded="${open}">😂</button></div></div>`;
+    if (open) openEmotes();
+  }
+
+  // Centre
+  $('#ring').style.setProperty('--dir', g.dir);
+  const justPlayed = state.events.some((e) => e.type === 'play');
+  $('#pile').innerHTML = g.pile
+    .map((c, i) => {
+      const top = i === g.pile.length - 1;
+      const spin = ((c.id * 47) % 34) - 17;
+      return `<i class="${top && justPlayed ? 'landing' : ''}" style="--r:${spin}deg;--dx:${(c.id * 13) % 9 - 4}px;--dy:${(c.id * 29) % 9 - 4}px">${cardSvg(c, top ? g.color : null)}</i>`;
+    })
+    .join('');
+  const top = g.pile.at(-1);
+  $('#pile').setAttribute('role', 'img');
+  $('#pile').setAttribute('aria-label', `Top card: ${cardLabel(top)}. Color is ${g.color}.`);
+  $('#pending').textContent = g.pending ? `+${g.pending}` : '';
+  const deck = $('#deck');
+  deck.disabled = !g.canDraw;
+  deck.classList.toggle('hot', g.canDraw && !g.playable.length);
+  deck.setAttribute('aria-label', g.pending ? `Take ${g.pending} cards` : 'Draw a card');
+
+  // Status line
+  let status = '';
+  if (over) status = '';
+  else if (!myTurn) status = `${players[g.turn].name}'s turn`;
+  else if (g.roulette) status = 'Color Roulette! Pick a color';
+  else if (g.pending && g.stackFrom) status = `Stack a +${g.stackFrom} or higher, or take ${g.pending} cards`;
+  else if (g.pending) status = `Stack another, or take ${g.pending} cards`;
+  else if (g.drawn !== null) status = g.canPass ? 'Play the card you drew, or keep it' : 'You have to play the card you drew';
+  else status = g.playable.length ? 'Your turn' : 'No match. Draw a card';
+  if ($('#status').textContent !== status) $('#status').textContent = status;
+  if (myTurn && g.roulette) pickRoulette();
+  $('#status').className = myTurn ? 'mine' : '';
+  document.title = `${myTurn ? 'Your turn!' : over ? 'Game over' : `${players[g.turn].name}'s turn`} | Uno Bob`;
+  const wasMine = before?.game && before.game.turn === before.game.seat && before.game.winner === null;
+  if (myTurn && !wasMine) sound('turn');
+  if (!myTurn) for (const d of ['color', 'target']) if (!jumping) $(`#${d}-dialog`).close();
+
+  $('#pass').hidden = !g.canPass;
+  $('#uno').hidden = !g.canUno;
+  renderHand();
+  sync3d(state.events);
+  renderResults();
+}
+
+const ORDER = { red: 0, blue: 1, green: 2, yellow: 3, null: 4 };
+function renderHand() {
+  const g = state.game;
+  const box = $('#hand');
+  $('.watching', box)?.remove();
+  const note = g.seat < 0 ? "You're watching. You'll be dealt in next game."
+    : g.players[g.seat].out && g.winner === null ? `You hit ${g.limit} cards, so you're out. No mercy! You can still chat and watch.` : '';
+  if (note) box.insertAdjacentHTML('beforeend', `<p class="watching">${note}</p>`);
+
+  const cards = [...g.hand].sort((a, b) => ORDER[a.color] - ORDER[b.color] || a.value.localeCompare(b.value) || a.id - b.id);
+  const ids = new Set(cards.map((c) => c.id));
+  for (const el of $$('.card', box)) if (!ids.has(Number(el.dataset.id))) el.remove();
+
+  const cw = parseFloat(getComputedStyle($('#deck')).width);
+  const width = box.clientWidth;
+  const perRow = Math.max(1, Math.floor((width - cw) / Math.max(24, cw * 0.34)) + 1);
+  const rows = Math.min(3, Math.ceil(cards.length / perRow)) || 1;
+  const inRow = Math.ceil(cards.length / rows);
+  const rise = cw * 0.62;
+  $('#game').style.setProperty('--hand', `${cw * 1.5 + (rows - 1) * rise}px`);
+  const frame = box.getBoundingClientRect();
+  handSlots = [];
+
+  cards.forEach((c, i) => {
+    let el = $(`.card[data-id="${c.id}"]`, box);
+    if (!el) {
+      el = document.createElement('button');
+      el.className = 'card';
+      el.dataset.id = c.id;
+      el.innerHTML = cardSvg(c);
+      el.setAttribute('aria-label', cardLabel(c));
+    }
+    if (box.children[i] !== el) box.insertBefore(el, box.children[i] ?? null); // keeps Tab order left to right
+    const row = Math.floor(i / inRow);
+    const count = Math.min(inRow, cards.length - row * inRow);
+    const col = i - row * inRow;
+    const step = count > 1 ? Math.min(cw * 0.88, (width - cw) / (count - 1)) : 0;
+    const off = col - (count - 1) / 2;
+    const bend = Math.min(2.2, 16 / count);
+    el.style.setProperty('--tx', `${off * step}px`);
+    el.style.setProperty('--ty', `${-(rows - 1 - row) * rise + off * off * bend * 0.55}px`);
+    el.style.setProperty('--r', `${off * bend}deg`);
+    el.style.zIndex = i + 1;
+    const can = g.playable.includes(c.id);
+    handSlots.push({
+      id: c.id, card: c, order: i, can, fresh: c.id === g.drawn, w: cw, angle: off * bend,
+      x: frame.left + width / 2 + off * step,
+      y: frame.bottom - cw * 0.75 - (rows - 1 - row) * rise + off * off * bend * 0.55,
+    });
+    el.classList.toggle('can', can);
+    el.classList.toggle('fresh', c.id === g.drawn);
+    el.setAttribute('aria-disabled', !can);
+  });
+}
+
+function renderResults() {
+  const g = state.game;
+  const box = $('#results');
+  if (g.winner === null) {
+    box.hidden = true;
+    return;
+  }
+  const winner = g.players[g.winner];
+  const wonTeam = (p) => p.team === winner.team;
+  const iWon = g.seat >= 0 && wonTeam(g.players[g.seat]);
+  const title = g.teamSize > 1 ? `Team ${'ABCDEF'[winner.team]} wins!` : iWon ? 'You win!' : `${esc(winner.name)} wins!`;
+  const list = [...g.players].sort((a, b) => wonTeam(b) - wonTeam(a) || a.out - b.out || a.count - b.count);
+  const host = isHost();
+  box.innerHTML = `<h2>${title}</h2><ol>${list
+    .map((p) => {
+      const wins = state.members.find((m) => m.id === p.id)?.wins ?? 0;
+      return `<li><div class="face">${avatarSvg(p.avatar)}</div><div>${teamName(p)}${esc(p.name)}<small>${wins} ${wins === 1 ? 'win' : 'wins'}</small></div><b>${p.out ? 'Knocked out' : p.count ? `${p.count} left` : 'No cards left!'}</b></li>`;
+    })
+    .join('')}</ol><div class="row">${
+    host ? '<button class="btn go big" id="again">Play again</button><button class="btn quiet" id="to-lobby">Back to lobby</button>' : `<p>Waiting for ${esc(state.members.find((m) => m.host)?.name ?? 'the host')} to start the next game.</p>`
+  }</div>`;
+  box.hidden = false;
+}
+
+// ---------- animation ----------
+
+const middle = (el) => {
+  const r = el.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+};
+
+/** Where cards are before the screen updates, so they can fly from there. */
+function seatPoints(before) {
+  if (!before?.game || $('#game').hidden) return { cards: new Map() };
+  return { cards: new Map($$('.card', $('#hand')).map((el) => [Number(el.dataset.id), middle(el)])) };
+}
+
+function fly(a, b, svg, { delay = 0, flip = false, time = 270 } = {}) {
+  if (table || document.hidden) return;
+  const el = document.createElement('div');
+  el.className = 'flying';
+  el.innerHTML = svg;
+  $('#fx').append(el);
+  const { width, height } = el.getBoundingClientRect();
+  const at = (p, extra) => `translate(${p.x - width / 2}px, ${p.y - height / 2}px) ${extra}`;
+  el.animate(
+    [{ transform: at(a, `scale(.75) rotate(${flip ? -40 : 0}deg)`), opacity: 1 }, { transform: at(b, 'scale(1) rotate(6deg)'), opacity: 1 }],
+    { duration: time, delay, easing: 'cubic-bezier(.3,.7,.4,1)', fill: 'backwards' },
+  ).finished.finally(() => el.remove());
+  if (delay) el.animate([{ visibility: 'hidden' }, { visibility: 'hidden' }], { duration: delay });
+}
+
+function shout(target, text, { delay = 0, color = '#fff', size = 2.1, hold = 1000 } = {}) {
+  if (!target) return;
+  const p = target.x === undefined ? middle(target) : target;
+  const el = document.createElement('div');
+  el.className = 'shout';
+  el.textContent = text;
+  el.style.cssText = `left:${p.x}px;top:${p.y}px;color:${color};font-size:${size}rem`;
+  $('#fx').append(el);
+  const half = el.offsetWidth / 2 + 10;
+  el.style.left = `${Math.max(half, Math.min(innerWidth - half, p.x))}px`;
+  el.animate(
+    [
+      { opacity: 0, transform: 'scale(.3) rotate(-14deg)' },
+      { opacity: 1, transform: 'scale(1.2) rotate(-5deg)', offset: 0.14 },
+      { opacity: 1, transform: 'scale(1) rotate(-5deg)', offset: 0.25 },
+      { opacity: 1, transform: 'translateY(-14px) rotate(-5deg)', offset: 0.8 },
+      { opacity: 0, transform: 'translateY(-34px) rotate(-5deg)' },
+    ],
+    { duration: hold + 300, delay, fill: 'both' },
+  ).finished.finally(() => el.remove());
+}
+
+function floatEmote(target, emote) {
+  if (!target) return;
+  const p = middle(target);
+  const el = document.createElement('div');
+  el.className = 'emote';
+  el.textContent = emote;
+  el.style.cssText = `left:${p.x}px;top:${p.y}px`;
+  $('#fx').append(el);
+  el.animate(
+    [{ transform: 'scale(.2)' }, { transform: 'scale(1.5) rotate(-12deg)', offset: 0.15 }, { transform: 'translateY(-20px) rotate(12deg) scale(1.2)', offset: 0.5 }, { transform: 'translateY(-90px)', opacity: 0 }],
+    { duration: 1900 },
+  ).finished.finally(() => el.remove());
+}
+
+function confetti() {
+  if (calm.matches) return;
+  const colors = Object.values(HEX);
+  for (let i = 0; i < 60; i++) {
+    const el = document.createElement('div');
+    el.className = 'bit';
+    el.style.cssText = `left:${Math.random() * 100}%;background:${colors[i % 4]}`;
+    $('#fx').append(el);
+    const spin = Math.random() * 1400 - 700;
+    el.animate([{ transform: 'none' }, { transform: `translate(${Math.random() * 160 - 80}px, ${innerHeight + 50}px) rotate(${spin}deg)` }], {
+      duration: 1800 + Math.random() * 1600,
+      delay: Math.random() * 900,
+      easing: 'cubic-bezier(.3,.1,.7,1)',
+      fill: 'backwards',
+    }).finished.finally(() => el.remove());
+  }
+}
+
+function playEvents({ events, game }, from) {
+  if (!game) return;
+  const deck = middle($('#deck'));
+  const pile = middle($('#pile'));
+  const later = (ms, fn) => setTimeout(fn, ms);
+  let at = 0;
+  for (const e of events) {
+    const seat = e.seat !== undefined ? seatEl(e.seat) : null;
+    if (e.type === 'play') {
+      const start = from.cards.get(e.card.id) ?? (seat && middle(seat));
+      if (start) fly(start, pile, cardSvg(e.card, e.color), { flip: true });
+      sound('play');
+      if (e.jumped) shout(seat, 'Jump in!', { color: '#ffc629' });
+      at = 280;
+    } else if (['draw', 'penalty', 'caught'].includes(e.type)) {
+      const target = seat && middle(seat);
+      const bad = e.type !== 'draw';
+      for (let i = 0; target && i < Math.min(e.count, 8); i++) {
+        fly(deck, target, backSvg(), { delay: at + i * 80 });
+        later(at + i * 80, () => sound('draw'));
+      }
+      if (bad || e.count > 1) shout(seat, `${e.type === 'caught' ? 'Caught! ' : ''}+${e.count}`, { delay: at, color: bad ? '#ff8a7a' : '#fff' });
+      if (bad) later(at, () => sound('bad'));
+    } else if (e.type === 'skip') {
+      shout(seat, 'Skipped!', { delay: at });
+    } else if (e.type === 'reverse') {
+      shout(pile, 'Reverse!', { delay: at });
+      later(at, () => sound('reverse'));
+    } else if (e.type === 'skipall') {
+      shout(pile, 'Skip everyone!', { delay: at });
+    } else if (e.type === 'discard') {
+      for (let i = 0; seat && i < Math.min(e.count, 7); i++) fly(middle(seat), pile, cardSvg({ color: e.color, value: 'discard' }), { delay: 60 + i * 60 });
+      if (e.count) shout(seat, `Dumped ${e.count} ${e.color}!`, { delay: at });
+    } else if (e.type === 'roulette') {
+      // Everyone gets to see what was turned over.
+      const shown = e.cards.slice(-10);
+      shown.forEach((c, i) => {
+        if (seat) fly(deck, middle(seat), cardSvg(c), { delay: i * 130, time: 420 });
+        later(i * 130, () => sound('draw'));
+      });
+      at = shown.length * 130 + 200;
+      shout(seat, `${e.color[0].toUpperCase()}${e.color.slice(1)}! +${e.cards.length}`, { delay: at, color: '#ff8a7a' });
+      later(at, () => sound('bad'));
+    } else if (e.type === 'out') {
+      shout(seat, 'Knocked out!', { delay: at + 500, color: '#ff5a48', size: 2.8, hold: 1900 });
+      later(at + 500, () => sound('lose'));
+    } else if (e.type === 'uno') {
+      shout(seat, 'UNO!', { color: '#ffc629', size: 3 });
+      sound('uno');
+    } else if (e.type === 'swap') {
+      const a = middle(seatEl(e.seat));
+      const b = middle(seatEl(e.target));
+      for (let i = 0; i < 4; i++) {
+        fly(a, b, backSvg(), { delay: at + i * 70, time: 520 });
+        fly(b, a, backSvg(), { delay: at + i * 70, time: 520 });
+      }
+      shout(pile, 'Swap!', { delay: at });
+      later(at, () => sound('reverse'));
+    } else if (e.type === 'rotate') {
+      const n = game.players.length;
+      for (let i = 0; i < n; i++) {
+        if (game.players[i].out) continue;
+        let to = i;
+        do to = (to + e.dir + n) % n;
+        while (game.players[to].out);
+        fly(middle(seatEl(i)), middle(seatEl(to)), backSvg(), { delay: at, time: 600 });
+      }
+      shout(pile, 'Pass them on!', { delay: at });
+      later(at, () => sound('reverse'));
+    } else if (e.type === 'deal') {
+      game.players.forEach((_, i) => {
+        for (let c = 0; c < 3; c++) fly(deck, middle(seatEl(i)), backSvg(), { delay: i * 50 + c * 130 });
+      });
+      sound('draw');
+    } else if (e.type === 'win') {
+      const won = game.seat >= 0 && game.players[game.seat].team === game.players[e.seat].team;
+      later(450, () => sound(won ? 'win' : 'lose'));
+      if (won) later(450, confetti);
+    }
+  }
+}
+
+// ---------- playing ----------
+
+let jumping = false;
+
+/** Opens a dialog and gives back the chosen value, or null if it was closed. */
+function ask(dialog, attribute) {
+  return new Promise((resolve) => {
+    const listening = new AbortController();
+    const finish = (value) => {
+      listening.abort();
+      resolve(value);
+    };
+    dialog.addEventListener('click', (e) => {
+      const b = e.target.closest(`[${attribute}]`);
+      if (!b) return;
+      // Answer right away: background tabs can hold back the close event.
+      finish(b.getAttribute(attribute));
+      dialog.close();
+    }, listening);
+    dialog.addEventListener('close', () => finish(null), listening);
+    dialog.showModal();
+  });
+}
+
+/** The next player picks the color for a roulette, and cannot back out of it. */
+async function pickRoulette() {
+  const dialog = $('#color-dialog');
+  if (dialog.open) return;
+  const mustPick = (on) => {
+    $('#color-title').textContent = on ? 'Color Roulette!' : 'Pick a color';
+    $('#color-text').hidden = !on;
+    $('#color-cancel').hidden = on;
+  };
+  mustPick(true);
+  const color = await ask(dialog, 'data-pick');
+  mustPick(false);
+  if (color) return send({ t: 'color', color });
+  const g = state?.game;
+  if (g?.roulette && g.turn === g.seat && g.winner === null) pickRoulette(); // closed with Esc
+}
+
+async function playCard(id, el) {
+  const g = state.game;
+  if (!g.playable.includes(id)) {
+    table?.refuse(id);
+    el.classList.remove('nope');
+    void el.offsetWidth;
+    el.classList.add('nope');
+    return;
+  }
+  const card = g.hand.find((c) => c.id === id);
+  const move = { t: 'play', cardId: id };
+  jumping = g.turn !== g.seat;
+  try {
+    if (card.value === 'roulette') {
+      // the next player picks
+    } else if (card.color === null && g.hand.length > 1) {
+      move.color = await ask($('#color-dialog'), 'data-pick');
+      if (!move.color) return;
+    } else if (card.color === null) {
+      move.color = 'red'; // last card, the color no longer matters
+    }
+    if (g.needsTarget.includes(id)) {
+      $('#targets').innerHTML = g.players
+        .map((p, i) => (i === g.seat || p.out ? '' : `<button data-target="${i}"><span class="face">${avatarSvg(p.avatar)}</span>${esc(p.name)}<small>${p.count} ${p.count === 1 ? 'card' : 'cards'}</small></button>`))
+        .join('');
+      const target = await ask($('#target-dialog'), 'data-target');
+      if (target === null) return;
+      move.target = Number(target);
+    }
+  } finally {
+    jumping = false;
+  }
+  send(move);
+}
+
+function openEmotes() {
+  $('#emotes')?.remove();
+  $('#me').insertAdjacentHTML('beforeend', `<div id="emotes">${EMOTES.map((e) => `<button data-emote="${e}">${e}</button>`).join('')}</div>`);
+  $('#emote').setAttribute('aria-expanded', true);
+}
+function closeEmotes() {
+  $('#emotes')?.remove();
+  $('#emote')?.setAttribute('aria-expanded', false);
+}
+
+// ---------- help ----------
+
+const HELP = {
+  classic: {
+    intro: "Be the first to get rid of all your cards. On your turn, play a card that matches the top card by color or by number. Can't? Draw one.",
+    cards: [
+      ['red skip', 'The next player misses their turn.'],
+      ['blue reverse', 'Play changes direction. With two players it works like a skip.'],
+      ['green draw2', 'The next player draws 2 and misses their turn.'],
+      ['wild', 'Play it on anything and pick the color.'],
+      ['wild4', 'Pick the color, and the next player draws 4.'],
+    ],
+  },
+  nomercy: {
+    intro: "Get rid of all your cards, or be the last one standing. Hold 25 cards and you're out. Can't play? Keep drawing until you can, then play that card. Hit by a draw card? Stack one of equal or higher value and the next player takes the lot.",
+    cards: [
+      ['red draw4', 'The next player draws 4 and misses their turn. There are +2 cards too.'],
+      ['blue discard', 'Throw away every card you hold in this color.'],
+      ['green skipall', 'Everyone else is skipped. Take another turn.'],
+      ['rdraw4', 'Play changes direction, and the player on that side draws 4. With two players that is you!'],
+      ['draw6', 'Pick the color, and the next player draws 6.'],
+      ['draw10', 'Pick the color, and the next player draws 10.'],
+      ['roulette', 'The next player picks a color and draws until it shows up.'],
+      ['yellow 7', 'Swap hands with someone.'],
+      ['red 0', 'Everyone passes their hand along.'],
+    ],
+  },
+};
+
+function renderHelp(mode) {
+  for (const b of $$('[data-help]')) b.setAttribute('aria-pressed', b.dataset.help === mode);
+  $('#help-intro').textContent = HELP[mode].intro;
+  $('#help-cards').innerHTML = HELP[mode].cards
+    .map(([name, text]) => {
+      const [a, b] = name.split(' ');
+      return `<dt>${cardSvg(b ? { color: a, value: b } : { color: null, value: a }, null, mode)}</dt><dd>${text}</dd>`;
+    })
+    .join('');
+}
+
+// ---------- wiring ----------
+
+async function copy(text, button) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Clipboard access needs https, which a Wi-Fi address does not have.
+    const box = document.createElement('textarea');
+    box.value = text;
+    document.body.append(box);
+    box.select();
+    const ok = document.execCommand('copy');
+    box.remove();
+    if (!ok) return toast(text);
+  }
+  const label = button.dataset.label ?? (button.dataset.label = button.textContent);
+  button.textContent = 'Copied!';
+  setTimeout(() => (button.textContent = label), 1500);
+}
+
+function saveProfile() {
+  me.name = $('#name').value.trim();
+  localStorage.setItem('wonky:name', me.name);
+  localStorage.setItem('wonky:avatar', me.avatar);
+  send(hello());
+}
+
+function join(code) {
+  saveProfile();
+  // Coming back to a room after closing the tab gives you your old seat.
+  const last = JSON.parse(localStorage.getItem('wonky:last') ?? 'null');
+  send({ t: 'join', code, ...(last?.code === code.toUpperCase() ? { token: last.token, soft: true } : {}) });
+}
+
+const menu = {
+  solo() { saveProfile(); send({ t: 'create', solo: true }); },
+  create() { saveProfile(); send({ t: 'create' }); },
+  join() { $('#join-code').value = ''; $('#join-dialog').showModal(); },
+  public() { send({ t: 'list' }); $('#public-dialog').showModal(); },
+};
+
+document.addEventListener('click', (e) => {
+  const hit = (sel) => e.target.closest(sel);
+  let b;
+  if (!hit('#emotes') && !hit('#emote')) closeEmotes();
+  if ((b = hit('[data-open]'))) {
+    if (b.dataset.open === 'help') renderHelp(state?.game?.mode ?? state?.mode ?? 'classic');
+    $(`#${b.dataset.open}-dialog`).showModal();
+  } else if ((b = hit('[data-help]'))) renderHelp(b.dataset.help);
+  else if ((b = hit('#modes [data-mode]'))) send({ t: 'rules', mode: b.dataset.mode });
+  else if ((b = hit('[data-menu]'))) menu[b.dataset.menu]();
+  else if ((b = hit('[data-act=leave]'))) {
+    const live = state?.game && state.game.winner === null && state.game.seat >= 0;
+    if (!live || confirm('Leave this game? A bot will play your cards.')) send({ t: 'leave' });
+  } else if ((b = hit('[data-kick]'))) send({ t: 'kick', id: b.dataset.kick });
+  else if (hit('#add-bot')) send({ t: 'addBot' });
+  else if ((b = hit('[data-team]'))) send({ t: 'rules', teamSize: Number(b.dataset.team) });
+  else if (hit('#start') || hit('#again')) send({ t: 'start' });
+  else if (hit('#to-lobby')) send({ t: 'lobby' });
+  else if (hit('#end-game')) {
+    if (confirm('End this game for everyone and go back to the lobby?')) {
+      send({ t: 'lobby' });
+      $('#settings-dialog').close();
+    }
+  } else if ((b = hit('#copy-link'))) copy(inviteLink(), b);
+  else if ((b = hit('#copy-code'))) copy(state.code, b);
+  else if ((b = hit('[data-room]'))) join(b.dataset.room);
+  else if (hit('#public-create')) { saveProfile(); send({ t: 'create', isPublic: true }); }
+  else if (hit('#invited-join')) join($('#invited-code').textContent);
+  else if (hit('#invited-skip')) showMenu();
+  else if (hit('#shuffle')) { me.avatar = randomAvatar(); $('#shuffle').innerHTML = avatarSvg(me.avatar); saveProfile(); }
+  else if ((b = hit('#hand .card'))) playCard(Number(b.dataset.id), b);
+  else if (hit('#deck')) send({ t: 'draw' });
+  else if (hit('#pass')) send({ t: 'pass' });
+  else if (hit('#uno')) send({ t: 'uno' });
+  else if ((b = hit('[data-catch]'))) send({ t: 'catch', target: Number(b.dataset.catch) });
+  else if (hit('#emote')) $('#emotes') ? closeEmotes() : openEmotes();
+  else if ((b = hit('[data-emote]'))) { send({ t: 'emote', emote: b.dataset.emote }); closeEmotes(); }
+  else if (hit('#chat-toggle')) {
+    const drawer = $('#drawer');
+    drawer.hidden = !drawer.hidden;
+    $('#chat-toggle').setAttribute('aria-expanded', !drawer.hidden);
+    unread = 0;
+    renderChat();
+    if (!drawer.hidden) $('input', drawer).focus();
+  }
+});
+
+$('#rules').addEventListener('change', (e) => {
+  if (e.target.id === 'is-public') send({ t: 'rules', isPublic: e.target.checked });
+  else if (e.target.dataset.rule) send({ t: 'rules', rules: { [e.target.dataset.rule]: e.target.checked } });
+});
+$('#join-form').addEventListener('submit', (e) => {
+  if (e.submitter?.value === 'cancel') return;
+  e.preventDefault(); // stay open until the room lets us in
+  const code = $('#join-code').value.trim();
+  if (code) join(code);
+});
+$('#profile').addEventListener('submit', (e) => { e.preventDefault(); $('#name').blur(); });
+$('#name').addEventListener('change', saveProfile);
+$('#volume').addEventListener('input', (e) => setVolume(Number(e.target.value)));
+$('#volume').addEventListener('change', () => sound('turn'));
+const refit = () => {
+  if (!state?.game) return;
+  renderHand();
+  sync3d([]);
+};
+new ResizeObserver(refit).observe($('#seats'));
+new ResizeObserver(refit).observe($('#deck'));
+addEventListener('resize', refit);
+
+// Tell the 3D table which of your cards is being pointed at.
+for (const [on, off] of [['pointerover', 'pointerout'], ['focusin', 'focusout']]) {
+  $('#hand').addEventListener(on, (e) => {
+    const el = e.target.closest('.card');
+    if (el && e.pointerType !== 'touch') table?.hover(Number(el.dataset.id));
+  });
+  $('#hand').addEventListener(off, () => table?.hover(null));
+}
+$('#motion').checked = !calm.matches;
+$('#motion').addEventListener('change', (e) => {
+  localStorage.setItem('wonky:motion', e.target.checked ? 'on' : 'off');
+  showMotion();
+});
+$('#use-3d').checked = localStorage.getItem('wonky:3d') !== 'off';
+$('#use-3d').addEventListener('change', (e) => {
+  localStorage.setItem('wonky:3d', e.target.checked ? 'on' : 'off');
+  if (e.target.checked) return state && start3d();
+  table?.dispose();
+  table = null;
+  document.body.classList.remove('three');
+  $('#stage').replaceWith(Object.assign(document.createElement('canvas'), { id: 'stage', ariaHidden: 'true' }));
+  if (state?.game) {
+    state.events = [];
+    renderGame();
+  }
+});
+
+for (const el of $$('[data-icon]')) el.innerHTML = iconSvg(el.dataset.icon);
+for (const el of $$('[data-chat]')) {
+  el.insertAdjacentHTML('beforeend', '<div class="chat-log"></div><form class="chat-form"><input maxlength="200" aria-label="Message" placeholder="Say something" autocomplete="off"><button class="btn quiet">Send</button></form>');
+  $('form', el).addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = $('input', el);
+    if (input.value.trim()) send({ t: 'chat', text: input.value });
+    input.value = '';
+  });
+}
+$('#ring').innerHTML = ringSvg;
+$('#volume').value = getVolume();
+$('#name').value = me.name;
+$('#name').placeholder = 'Player';
+$('#shuffle').innerHTML = avatarSvg(me.avatar);
+dressTable('classic');
+
+const invited = new URLSearchParams(location.search).get('room')?.toUpperCase();
+if (invited && !/^[A-Z]{4}$/.test(invited)) forget();
+else if (invited && session?.code !== invited) {
+  session = null;
+  $('#invited-code').textContent = invited;
+  $('#invited').hidden = false;
+  $('#menu').hidden = true;
+}
+fetch('/api/info').then((r) => r.json()).then((i) => {
+  info = i;
+  if (state && !state.game) renderLobby();
+}).catch(() => {});
+connect();

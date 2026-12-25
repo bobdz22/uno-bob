@@ -1,0 +1,12 @@
+# Settings for hosting on https://render.com (New > Blueprint, then pick the repository).
+services:
+  - type: web
+    name: uno-bob
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/info
+    envVars:
+      - key: NODE_VERSION
+        value: 22.16.0
