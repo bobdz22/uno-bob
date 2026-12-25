@@ -50,6 +50,9 @@ function swish(at, length, freq, gain) {
 const SOUNDS = {
   play: () => { swish(0, 0.09, 1600, 1.4); tone(170, 0.02, 0.09, { gain: 0.3, slide: 0.6 }); },
   draw: () => swish(0, 0.13, 3000, 0.9),
+  // Each drawn card sounds a little higher than the one before, so a long draw gets more and more tense.
+  card: (nth) => { swish(0, 0.2, 2200, 1); tone(220 * 2 ** (Math.min(nth, 24) / 12), 0.42, 0.16, { gain: 0.16 }); },
+  slam: () => { swish(0, 0.18, 500, 2); tone(110, 0, 0.35, { gain: 0.4, slide: 0.45 }); },
   turn: () => { tone(660, 0, 0.12); tone(880, 0.1, 0.18); },
   uno: () => [523, 659, 784].forEach((f, i) => tone(f, i * 0.08, 0.2, { type: 'square', gain: 0.12 })),
   bad: () => { tone(300, 0, 0.18, { type: 'sawtooth', gain: 0.13, slide: 0.6 }); tone(200, 0.16, 0.28, { type: 'sawtooth', gain: 0.13, slide: 0.5 }); },
@@ -60,6 +63,6 @@ const SOUNDS = {
   pop: () => tone(520, 0, 0.08, { slide: 1.6, gain: 0.18 }),
 };
 
-export function sound(name) {
-  if (ctx?.state === 'running' && volume > 0) SOUNDS[name]();
+export function sound(name, detail) {
+  if (ctx?.state === 'running' && volume > 0) SOUNDS[name](detail);
 }

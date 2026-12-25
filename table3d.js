@@ -109,7 +109,7 @@ const halo = () =>
 const FLOOR_VERTEX = `varying vec2 p; void main() { p = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
 const FLOOR_FRAGMENT = `
   varying vec2 p;
-  uniform vec3 hot, mid, dark; uniform float time, burst, pulse; uniform vec2 size;
+  uniform vec3 hot, mid, dark; uniform float time, burst, pulse; uniform vec2 size; uniform vec3 comet;
   float hash(vec2 v) { return fract(sin(dot(v, vec2(41.7, 289.3))) * 43758.5); }
   // Shade of the triangle under a point, for the cut-glass look.
   float facet(vec2 v) {
@@ -129,6 +129,9 @@ const FLOOR_FRAGMENT = `
     float sweep = 0.55 + 0.45 * sin(a * 2.0 - time * 0.9);
     float ring = exp(-abs(r - 1.0) * 95.0) * (0.55 + sweep) + exp(-abs(r - 1.09) * 150.0) * 0.55 * sweep + exp(-abs(r - 1.0) * 14.0) * 0.16;
     color += mix(hot, vec3(1.0), 0.12) * ring * (0.75 + pulse);
+    // The turn runs along the rim to the next player, with a tail behind it.
+    float behind = mod((a - comet.x) * comet.z, 6.2831853), near = min(behind, 6.2831853 - behind);
+    color += vec3(1.0, 0.86, 0.5) * comet.y * (exp(-behind * 2.0) * (exp(-abs(r - 1.0) * 46.0) * 3.6 + exp(-abs(r - 1.0) * 10.0) * 0.7) + exp(-near * 14.0) * exp(-abs(r - 1.0) * 18.0) * 2.4);
     gl_FragColor = vec4(color, 0.76);
     #include <colorspace_fragment>
   }`;
@@ -168,7 +171,7 @@ export function createTable({ canvas, find, moved, calm }) {
 
   const uniforms = {
     hot: { value: new THREE.Color(PALETTE.red[0]) }, mid: { value: new THREE.Color(PALETTE.red[1]) }, dark: { value: new THREE.Color(PALETTE.red[2]) },
-    time: { value: 0 }, burst: { value: 0 }, pulse: { value: 0 }, size: { value: new THREE.Vector2(5, 5) },
+    time: { value: 0 }, burst: { value: 0 }, pulse: { value: 0 }, comet: { value: vec(0, 0, 1) }, size: { value: new THREE.Vector2(5, 5) },
   };
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(160, 160),
@@ -198,6 +201,30 @@ export function createTable({ canvas, find, moved, calm }) {
   wave.position.y = 0.012;
   scene.add(wave);
 
+  // Strong cards land in a burst of light and sparks
+  const rays = new THREE.Mesh(flat, new THREE.MeshBasicMaterial({
+    map: canvasTexture(256, 256, (c) => {
+      const g = c.createRadialGradient(128, 128, 0, 128, 128, 128);
+      g.addColorStop(0, '#fff');
+      g.addColorStop(0.45, '#fff8');
+      g.addColorStop(1, '#fff0');
+      c.fillStyle = g;
+      for (let i = 0; i < 30; i++) {
+        const a = (i / 30) * PI * 2 + sin(i * 9) * 0.08;
+        const wide = 0.045 + 0.05 * abs(sin(i * 5));
+        const long = 90 + 38 * abs(cos(i * 7));
+        c.beginPath();
+        c.moveTo(128, 128);
+        c.lineTo(128 + cos(a - wide) * long, 128 + sin(a - wide) * long);
+        c.lineTo(128 + cos(a + wide) * long, 128 + sin(a + wide) * long);
+        c.fill();
+      }
+    }),
+    color: '#ffd83d', opacity: 0, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  }));
+  rays.position.y = 0.014;
+  scene.add(rays);
+
   // The green arrow over the deck when you may draw
   const pointer = new THREE.Group();
   const gem = new THREE.MeshStandardMaterial({ color: '#3fe524', emissive: '#1f9c0c', roughness: 0.35, flatShading: true });
@@ -221,6 +248,13 @@ export function createTable({ canvas, find, moved, calm }) {
   shards.frustumCulled = false;
   const drift = Array.from({ length: SHARDS }, () => ({ x: random() * 2 - 1, y: random(), z: random() * 2 - 1, size: 0.05 + random() ** 3 * 0.28, speed: 0.012 + random() * 0.03, spin: random() * 6 }));
   scene.add(shards);
+  const SPARKS = 44;
+  const sparks = new THREE.InstancedMesh(shard, new THREE.MeshBasicMaterial({ color: '#ffe257', transparent: true, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }), SPARKS);
+  sparks.frustumCulled = false;
+  sparks.visible = false;
+  sparks.layers.set(PROPS);
+  props.add(sparks);
+  const fly = Array.from({ length: SPARKS }, () => ({ a: random() * PI * 2, out: 1.6 + random() * 3.6, up: 2.2 + random() * 3.4, size: 0.1 + random() * 0.2, spin: random() * 20 - 10 }));
 
   // ---------- card meshes ----------
 
@@ -246,7 +280,7 @@ export function createTable({ canvas, find, moved, calm }) {
           c.drawImage(a, 0, 0);
           c.drawImage(b, 320, 0);
           texture.needsUpdate = true;
-          made.userData.ready = true;
+          texture.userData.ready = true;
         });
       });
       map.anisotropy = min(8, renderer.capabilities.getMaxAnisotropy());
@@ -305,24 +339,37 @@ export function createTable({ canvas, find, moved, calm }) {
   const tweens = new Map();
   const now = () => performance.now();
 
-  function go(mesh, to, { time = 260, delay = 0, arc = 0, ease = easeOut, spin = 0, skin, done } = {}) {
-    if (time > 300) time *= PACE; // moves in the game are unhurried, answers to the mouse stay quick
-    delay *= PACE;
-    if (calm()) arc = spin = skin ? spin : 0; // cards still slide, without tumbling
+  function go(mesh, to, { time = 260, delay = 0, arc = 0, ease = easeOut, spin = 0, skin, done, exact } = {}) {
+    if (!exact) {
+      if (time > 300) time *= PACE; // moves in the game are unhurried, answers to the mouse stay quick
+      delay *= PACE;
+    }
     const from = { p: mesh.position.clone(), q: mesh.quaternion.clone(), s: mesh.scale.x };
     tweens.set(mesh, { from, to, start: now() + delay, time: max(1, time), arc, ease, spin, skin, done });
+  }
+
+  /** Several moves in a row, in real milliseconds. A place can be worked out at the last moment. */
+  function route(mesh, [leg, ...rest]) {
+    if (!leg) return;
+    if (!mesh.material.map.userData.ready) mesh.visible = false;
+    if (leg.group) moveTo(mesh, leg.group);
+    go(mesh, typeof leg.to === 'function' ? leg.to() : leg.to, { exact: true, ...leg, done: () => {
+      leg.done?.();
+      route(mesh, rest);
+    } });
   }
 
   const spinQ = new THREE.Quaternion();
   const axisY = vec(0, 1, 0);
   function stepTweens(t) {
     for (const [mesh, w] of tweens) {
+      if (!mesh.visible) mesh.visible = !!mesh.material.map.userData.ready || t > w.start + 700; // never show a blank card
       const k = min(1, (t - w.start) / w.time);
       if (k < 0) continue;
       if (w.skin) {
         // A card turning over gets its new picture as it starts to turn. Wait a moment if that isn't drawn yet.
         w.late ??= t;
-        if (!w.skin.userData.ready && t - w.late < 1500) {
+        if (!w.skin.map.userData.ready && t - w.late < 1500) {
           w.start = t;
           continue;
         }
@@ -488,7 +535,7 @@ export function createTable({ canvas, find, moved, calm }) {
       mesh.add(ring);
       mesh.userData.ring = ring;
     }
-    mesh.userData.shade = slot.can || game.winner !== null ? 1 : slot.card.dark ? 0.36 : 0.2; // black symbols need more light
+    mesh.userData.shade = slot.can || game.winner !== null || game.dealing || (game.staged && game.turn === game.seat) ? 1 : slot.card.dark ? 0.36 : 0.2; // black symbols need more light
     mesh.userData.ring.visible = slot.can && game.winner === null;
     mesh.renderOrder = slot.order;
   }
@@ -516,14 +563,36 @@ export function createTable({ canvas, find, moved, calm }) {
     uniforms.pulse.value = min(2, power * 0.25);
   }
 
+  let burstStart = -1e6;
+  /** Rays and sparks around the pile, for cards that do something. */
+  function burst(power) {
+    boom(power);
+    if (calm()) return;
+    burstStart = now();
+    rays.rotation.y = random() * 6;
+    for (const d of fly) d.a += random() * 2;
+  }
+
+  // The light that carries the turn to the next player
+  let comet = null;
+  const angleOf = (i) => {
+    const at = seats.get(i)?.group.position;
+    return at ? Math.atan2(-(at.z - floor.position.z) / uniforms.size.value.y, (at.x - floor.position.x) / uniforms.size.value.x) : -PI / 2;
+  };
+  function passTurn(from, to, delay) {
+    const a = angleOf(from);
+    const way = (((a - angleOf(to)) * game.dir) % (2 * PI) + 2 * PI) % (2 * PI) || 2 * PI; // turns go clockwise unless reversed
+    comet = { a, way, dir: game.dir, start: now() + delay, time: 330 + way * 130 };
+  }
+
   let shown = 'red'; // the color the table has now
   let reveal = null; // a color somebody picked, shown when the wheel is done
   function showColor() {
     shown = reveal.color;
     reveal = null;
     const top = game.pile.at(-1);
-    if (pile.cards.at(-1)?.id === top.id) pile.cards.at(-1).mesh.material = material(top, shown);
-    boom(3);
+    if (top && pile.cards.at(-1)?.id === top.id) pile.cards.at(-1).mesh.material = material(top, shown);
+    burst(3);
     wave.material.color.set(PALETTE[shown][0]);
     flash.material.color.set(PALETTE[shown][0]);
     flash.material.opacity = 1;
@@ -579,6 +648,7 @@ export function createTable({ canvas, find, moved, calm }) {
     deck.cards.splice(0).forEach(drop);
     for (const mesh of [...props.children, ...hand.children]) if (mesh.isMesh) drop(mesh);
     turning = null;
+    comet = null;
     turnStart = -1e6;
   }
 
@@ -610,6 +680,7 @@ export function createTable({ canvas, find, moved, calm }) {
   }
 
   function toPile(mesh, card, chosen, options = {}) {
+    mesh.userData.showing = false;
     moveTo(mesh, pile.group);
     unstyle(mesh, card, chosen);
     pile.cards.push({ id: card.id, mesh });
@@ -617,11 +688,12 @@ export function createTable({ canvas, find, moved, calm }) {
       drop(pile.cards.shift().mesh);
       pile.cards.forEach((c) => (c.mesh.position.y -= THICK * 1.15));
     }
-    go(mesh, pileSlot(card, pile.cards.length), { time: 460, arc: 1.3, ease: easeBoth, spin: PI * 2, ...options });
+    go(mesh, pileSlot(card, pile.cards.length), { time: 440, arc: 1.5, ease: easeBoth, ...options });
   }
 
   /** Extra cards that disappear under the pile. */
   function sweepUnder(mesh, delay) {
+    mesh.userData.showing = false;
     moveTo(mesh, pile.group);
     go(mesh, { p: vec(0, 0.02, 0), q: turn(-PI / 2, random() * 3, 0), s: 1 }, { time: 420, delay, arc: 0.9, ease: easeBoth, done: () => drop(mesh) });
   }
@@ -635,6 +707,9 @@ export function createTable({ canvas, find, moved, calm }) {
     const me = next.seat;
     if (turning && events.length) turnOver(false); // someone was very quick
     const oldDeck = game?.deckBack ?? null;
+    const wasTurn = game?.turn ?? -1;
+    const one = events.find((e) => e.type === 'card'); // one card comes off the deck
+    const round = events.find((e) => e.pace && (e.type === 'deal' || e.type === 'round')); // one card for everybody
     if (fresh) {
       clear();
       if (events.some((e) => e.type === 'deal')) swoop = 1;
@@ -660,15 +735,19 @@ export function createTable({ canvas, find, moved, calm }) {
 
     // Someone picked a color: everyone sees the wheel first, except the player who just used it.
     const picked = fresh || next.winner !== null ? null
-      : events.filter((e) => e.type === 'roulette' || (e.type === 'play' && e.card.color === null && e.card.value !== 'roulette')).at(-1);
+      : events.filter((e) => e.type === 'roulette' || e.type === 'spin' || (e.type === 'play' && e.card.color === null && e.card.value !== 'roulette')).at(-1);
     if (picked) {
       const mine = picked.seat === me;
       // Its picture is prepared now, so the card doesn't turn blank when the color shows.
       reveal = { color: next.color, face: material(next.pile.at(-1), next.color), at: now() + PACE * (mine ? 330 : (picked.type === 'play' ? 280 : 0) + WHEEL_TIME) };
+      if (!next.pile.length) reveal = null;
     } else if (!turning && reveal?.color !== next.color) {
       shown = next.color;
       reveal = null;
     }
+
+    const turnMoved = !fresh && wasTurn !== next.turn && wasTurn >= 0 && next.turn >= 0 && next.winner === null;
+    if (turnMoved) passTurn(wasTurn, next.turn, picked ? 1500 : events.some((e) => e.type === 'play') ? 520 : 0);
 
     let at = 0;
     const arriving = {}; // seat -> when its new cards leave the deck, and how fast they follow each other
@@ -686,7 +765,8 @@ export function createTable({ canvas, find, moved, calm }) {
         }
         const power = DRAW_POWER[e.card.value] ?? 0;
         const waiting = mesh.userData.offered; // it already lies on the pile
-        toPile(mesh, e.card, e === picked ? null : e.color, { done: () => boom(power || 0.6), ...(waiting && { time: 200, arc: 0, spin: 0 }) });
+        const strong = e.card.color === null || !/^\d$/.test(e.card.value);
+        toPile(mesh, e.card, e === picked ? null : e.color, { done: () => (strong ? burst(power || 1.5) : boom(0.6)), ...(e.seat === me && { time: 340, arc: 0.45 }), ...(waiting && { time: 200, arc: 0 }) });
         at = waiting ? 200 : 430;
         if (e === picked) at += e.seat === me ? 250 : WHEEL_TIME;
       } else if (e.type === 'discard') {
@@ -733,9 +813,17 @@ export function createTable({ canvas, find, moved, calm }) {
           mesh.material = material(face);
         }
         if (fresh && !dealt) place(mesh, slot);
+        else if (isNew && one?.seat === i) passOver(mesh, seat, face, one);
+        else if (isNew && round) go(mesh, slot, { time: 420, delay: (round.first ? 700 : 0) + (order * round.pace) / next.players.length, arc: 1.2, ease: easeBoth, exact: true });
+        else if (mesh.userData.showing) continue;
         else if (isNew) go(mesh, slot, { time: 430, delay: dealt ? 700 + c * 110 + order * 35 : (arriving[i]?.at ?? at) + (c - had) * (arriving[i]?.gap ?? 90), arc: 1.3, ease: easeBoth });
         else if (mesh.userData.travelling) finishTrip(mesh, slot, at);
         else settle(mesh, slot, 240);
+      }
+      if (one?.seat === i && had >= want && !seat.hidden) {
+        const mesh = fromDeck(null);
+        moveTo(mesh, seat.group);
+        passOver(mesh, seat, null, one);
       }
       order++;
     }
@@ -760,7 +848,9 @@ export function createTable({ canvas, find, moved, calm }) {
         const delay = dealt ? 700 + count * 110 : origin ? at - 250 + count * 25 : (arriving[me]?.at ?? 0) + (slot.held ? drew?.count - 1 || 0 : count) * (arriving[me]?.gap ?? 90);
         styleHandCard(mesh, slot);
         if (fresh && !dealt) place(mesh, handSlot(slot));
-        else if (drew?.count === 1 && !slot.held) present(mesh, slot, delay);
+        else if (one?.seat === me) present(mesh, slot, one.pace, slot.held);
+        else if (round) go(mesh, handSlot(slot), { time: 460, delay: (round.first ? 700 : 0) + (order * round.pace) / next.players.length, ease: easeBoth, arc: 0.6, exact: true });
+        else if (drew?.count === 1 && !slot.held) present(mesh, slot, 1300, false);
         else go(mesh, handSlot(slot), { time: slot.held ? 620 : 520, delay, ease: easeBoth, arc: 0.5 });
         if (!slot.held) count++;
       } else if (!mesh.userData.offered) {
@@ -768,6 +858,8 @@ export function createTable({ canvas, find, moved, calm }) {
         const old = mesh.userData.face;
         if (over && old && nameOf(old) !== nameOf(slot.card)) {
           go(mesh, handSlot(slot), { time: 560, delay: over + slot.order * 35, ease: easeBoth, spin: PI, skin: material(slot.card, null, old) });
+        } else if (one?.seat === me && !mesh.userData.showing && !(tweens.get(mesh)?.time > 400)) {
+          go(mesh, handSlot(slot), { time: 260, delay: one.held ? 0 : one.pace * 0.56, exact: true }); // make room just before the new card drops in
         } else if (!mesh.userData.showing) settle(mesh, handSlot(slot), mesh.userData.held && !slot.held ? 380 : 200);
       }
       mesh.userData.held = slot.held;
@@ -778,7 +870,8 @@ export function createTable({ canvas, find, moved, calm }) {
     // 3. The pile (after a reload there is nothing to animate)
     const top = next.pile.at(-1);
     tidy();
-    if (turning) return;
+    if (turning || !top) return;
+    if (events.some((e) => e.type === 'turnup')) toPile(fromDeck(top), top, next.color, { time: 480, arc: 1.6, done: () => boom(1) });
     if (pile.cards.at(-1)?.id !== top.id) {
       pile.cards.splice(0).forEach((c) => drop(c.mesh));
       next.pile.forEach((card, i) => {
@@ -791,17 +884,52 @@ export function createTable({ canvas, find, moved, calm }) {
     pile.cards.at(-1).mesh.material = material(top, reveal ? null : next.color);
   }
 
-  /** A card you drew turns over in front of you, waits a moment, and joins your hand. */
-  function present(mesh, slot, delay) {
+  const lift = (mesh, up, target, turned) => ({
+    p: mesh.position.clone().add(up).lerp(target.p, 0.06), q: mesh.quaternion.clone().slerp(target.q, turned), s: mesh.scale.x,
+  });
+
+  /** A card you drew: it rises off the deck, turns over in the air, waits right in front of you, and drops into your hand. */
+  function present(mesh, slot, pace, held) {
+    const k = min(1, pace / 1300);
+    const show = handSlot(held ? slot : { ...slot, ...find.show(), angle: 6, order: 60 });
     mesh.userData.showing = true;
-    go(mesh, handSlot({ ...slot, ...find.show(), angle: 6, order: 60 }), {
-      time: 600, delay, ease: easeBoth, arc: 0.5,
-      done: () => {
-        mesh.userData.showing = false;
-        const home = slots.find((s) => s.id === slot.id);
-        if (home) go(mesh, handSlot(home), { time: 380, delay: 420, ease: easeBoth });
-      },
-    });
+    route(mesh, [
+      { to: lift(mesh, vec(0.05, 0.75 * deck.size, 0.5), show, 0.34), time: 230 * k },
+      { to: show, time: 450 * k, ease: easeBoth, arc: 0.35, done: () => held && (mesh.userData.showing = false) },
+      ...(held ? [] : [{
+        to: () => handSlot(slots.find((s) => s.id === slot.id) ?? slot), delay: 330 * k, time: 290 * k, ease: (x) => x * x * (3 - 2 * x),
+        done: () => (mesh.userData.showing = false),
+      }]),
+    ]);
+  }
+
+  /** A card for someone else. If everyone may see it, it stops over the pile with its face up. */
+  function passOver(mesh, seat, face, { card, pace }) {
+    const k = min(1, pace / 715);
+    const extra = !seat.cards.includes(mesh); // long hands don't show every card
+    const home = () => seatSlot(extra ? seat.cards.length - 1 : max(0, seat.cards.indexOf(mesh)), seat.cards.length);
+    const done = () => {
+      if (extra) return drop(mesh);
+      mesh.userData.showing = false;
+      mesh.material = material(face);
+    };
+    mesh.userData.showing = true;
+    if (card) {
+      mesh.material = material(card, null, face);
+      const over = { p: pile.group.position.clone().add(vec(0, 1.9 * pile.size, 0.7 * pile.size)), q: still.quaternion.clone(), s: pile.size * 1.25 };
+      route(mesh, [
+        { group: props, to: () => lift(mesh, vec(0, 0.7 * deck.size, 0), over, 0.3), time: 130 * k },
+        { to: over, time: 260 * k, ease: easeBoth },
+        { group: seat.group, to: home, delay: 190 * k, time: 300 * k, ease: easeBoth, done },
+      ]);
+      return;
+    }
+    const slot = home();
+    const size = seat.group.scale.x;
+    route(mesh, [
+      { to: lift(mesh, vec(0, (0.8 * deck.size) / size, 0), slot, 0.3), time: 170 * k },
+      { to: home, time: 470 * k, arc: 0.7, ease: easeBoth, done },
+    ]);
   }
 
   function place(mesh, slot) {
@@ -845,11 +973,13 @@ export function createTable({ canvas, find, moved, calm }) {
     let toMe = [];
     for (const { from, to, cards } of bundles) {
       if (to === me) {
+        for (const mesh of cards) mesh.userData.showing = false;
         toMe = cards;
         continue;
       }
       const seat = seats.get(to);
       for (const mesh of cards) {
+        mesh.userData.showing = false;
         moveTo(mesh, seat.group);
         if (from === me) unstyle(mesh, null);
         mesh.userData.travelling = true;
@@ -861,6 +991,7 @@ export function createTable({ canvas, find, moved, calm }) {
 
   /** Knocked out: the whole hand is thrown off the table. */
   function scatter(mesh, delay) {
+    mesh.userData.showing = false;
     moveTo(mesh, props);
     const away = mesh.position.clone().sub(pile.group.position).setY(0).normalize();
     const to = mesh.position.clone().addScaledVector(away, 5 + random() * 5).add(vec((random() - 0.5) * 6, -4, (random() - 0.5) * 3));
@@ -902,9 +1033,27 @@ export function createTable({ canvas, find, moved, calm }) {
     const ease = 1 - 0.002 ** dt;
     const quiet = calm();
 
-    if (turning && t >= turning.at && (turning.faces.every((m) => m.userData.ready) || t > turning.at + 1500)) turnOver(true);
-    if (reveal && !turning && t >= reveal.at && (reveal.face.userData.ready || t > reveal.at + 2000)) showColor();
+    if (turning && t >= turning.at && (turning.faces.every((m) => m.map.userData.ready) || t > turning.at + 1500)) turnOver(true);
+    if (reveal && !turning && t >= reveal.at && (reveal.face.map.userData.ready || t > reveal.at + 2000)) showColor();
     flash.material.opacity *= 0.1 ** dt;
+    const lit = (t - burstStart) / 750;
+    rays.material.opacity = lit < 1 ? 1 - lit ** 2 : 0;
+    rays.visible = sparks.visible = lit < 1.3;
+    if (rays.visible) {
+      rays.position.set(pile.group.position.x, 0.014, pile.group.position.z);
+      rays.scale.setScalar(pile.size * (3.5 + 6 * easeOut(min(1, max(0, lit)))));
+      const s = max(0, (t - burstStart) / 1000);
+      fly.forEach((d, i) => {
+        const size = d.size * max(0, 1 - s / 0.97) * pile.size;
+        matrix.makeRotationFromEuler(new THREE.Euler(d.spin * s, d.spin * s * 1.7, d.a));
+        matrix.scale(spot.set(size, size, size));
+        matrix.setPosition(pile.group.position.x + cos(d.a) * d.out * s * 1.5 * pile.size, max(0.03, (0.1 + d.up * s - 4.6 * s * s) * pile.size), pile.group.position.z + sin(d.a) * d.out * s * 1.5 * pile.size);
+        sparks.setMatrixAt(i, matrix);
+      });
+      sparks.instanceMatrix.needsUpdate = true;
+    }
+    const run = comet ? (t - comet.start) / comet.time : -1;
+    uniforms.comet.value.set(comet ? comet.a - comet.dir * comet.way * easeBoth(min(1, max(0, run))) : 0, run < 0 ? 0 : min(1, run * 8) * max(0, 1 - max(0, run - 1) * 1.6), comet?.dir ?? 1);
     flash.position.copy(pile.group.position).setY(0.01);
     flash.scale.setScalar(pile.size * 15);
     const colors = PALETTE[shown];
@@ -916,6 +1065,7 @@ export function createTable({ canvas, find, moved, calm }) {
 
     spinner.scale.x += (pile.size * 4.1 * game.dir - spinner.scale.x) * ease;
     if (!quiet) arrows.rotation.y -= dt * 0.55;
+    if (arrows.material.map) arrows.material.opacity += ((game.dealing ? 0 : 1) - arrows.material.opacity) * ease;
 
     // Whose turn it is
     const playing = game.winner === null;
@@ -1005,6 +1155,10 @@ export function createTable({ canvas, find, moved, calm }) {
 
   return {
     update,
+    /** Draw the pictures of cards that are about to come off the deck. */
+    prepare(cards, backs) {
+      for (const card of cards) for (const back of look === 'flip' ? backs : [null]) material(card, null, back);
+    },
     /** The mouse or keyboard focus is on one of your cards. */
     hover(id) {
       if (id === hovered) return;
@@ -1026,7 +1180,7 @@ export function createTable({ canvas, find, moved, calm }) {
       if (slot.card.color === null) for (const color in PALETTE) material(slot.card, color); // have their pictures ready
       const to = pileSlot(slot.card, pile.cards.length + 1);
       to.p.y += 0.12;
-      go(mesh, to, { time: 420, arc: 1, ease: easeBoth, spin: PI * 2 });
+      go(mesh, to, { time: 360, arc: 0.45, ease: easeBoth });
     },
     /** You changed your mind, or the move was refused. */
     takeBack() {

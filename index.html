@@ -51,6 +51,8 @@
       <button class="icon-btn" data-open="help" aria-label="How to play" data-icon="help"></button>
       <button class="icon-btn" data-open="settings" aria-label="Settings" data-icon="gear"></button>
     </header>
+    <p id="motion-tip" class="tip" hidden><span>Animations are turned off on this device, so the table stays calm. Want all the effects in this game?</span>
+      <button class="btn go" data-motion="on">Turn on</button><button class="btn quiet" data-motion="off">Keep calm</button></p>
     <div class="lobby-grid">
       <section class="panel invite">
         <h2>Invite friends</h2>
@@ -145,7 +147,7 @@
     <label for="volume">Sound volume</label>
     <input id="volume" type="range" min="0" max="100" step="5">
     <label class="rule"><b>3D table</b><small>Turn this off if the game feels slow on your device.</small><input type="checkbox" role="switch" id="use-3d"></label>
-    <label class="rule"><b>Full motion</b><small>Moving camera, spinning arrows, shaking and bouncing. Cards still slide when this is off.</small><input type="checkbox" role="switch" id="motion"></label>
+    <label class="rule"><b>Full motion</b><small>Moving camera, spinning arrows, shaking and bursts of light. Cards still fly and turn over when this is off.</small><input type="checkbox" role="switch" id="motion"></label>
     <button class="btn quiet" id="end-game" hidden>End game for everyone</button>
     <form method="dialog"><button class="btn go">Done</button></form>
   </dialog>

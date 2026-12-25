@@ -181,6 +181,19 @@ function flipCard({ color, value, dark }, chosen) {
 
 /** Which deck is on the table. No Mercy cards have black borders. */
 let look = 'classic';
+/** Only the symbol of a card, to pop up over the pile. Empty for plain numbers. */
+export function symbolSvg({ color, value, dark }) {
+  const fill = value === 'skipall' && !dark ? HEX[color] ?? '#fff' : color ? HEX[color] : '#fff';
+  const o = { edge: 0, drop: 0 };
+  const body = PLUS[value] ? type(PLUS[value], '#fff', { ...o, fat: 6 })
+    : value === 'skip' ? skip(fill, o)
+    : value === 'skipall' ? (dark ? print(ROUND, fill, o) : skipAll(fill, o))
+    : value === 'reverse' ? reverse(fill, o)
+    : value === 'flip' ? flipMark(fill, o)
+    : value === '7' || value === '0' ? type(value, fill, { ...o, fat: 4 }) : '';
+  return body && `<svg viewBox="-85 -85 170 170" aria-hidden="true">${body}</svg>`;
+}
+
 export const setLook = (mode) => (look = mode);
 
 const frame = (fill, mode, body) => {

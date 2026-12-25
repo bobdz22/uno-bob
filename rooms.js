@@ -7,6 +7,18 @@ const HOST_AWAY_MS = 15_000;
 const EMPTY_ROOM_MS = 3 * 60_000;
 const CODE_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
 const BOT_NAMES = ['Pickle', 'Waffles', 'Noodle', 'Turnip', 'Biscuit', 'Mango', 'Pretzel', 'Radish', 'Muffin', 'Gizmo', 'Tofu', 'Sprout', 'Bean'];
+const GAINS = ['draw', 'penalty', 'caught', 'roulette'];
+/** Drawn cards come off the deck one at a time, with time to look at each. Milliseconds per card. */
+export const cardPace = (count) => Math.round(Math.max(520, 1300 * Math.min(1, (3 / count) ** 0.4)));
+/** Tell every page how fast to show the cards, so all of them and the bots keep the same time. */
+export function addPace(events, players) {
+  for (const e of events) {
+    if (e.type === 'deal') e.pace = Math.min(700, Math.max(320, players * 125));
+    if (!GAINS.includes(e.type)) continue;
+    e.pace = cardPace(e.count ?? e.cards.length);
+    e.watch = Math.round(e.pace * 0.55); // the others see it go a bit faster
+  }
+}
 export const EMOTES = ['😂', '😭', '😡', '😎', '👀', '🔥', '🤡', '👏'];
 
 // Works in Node and in browsers.
@@ -279,6 +291,7 @@ export class Room {
   sync() {
     if (this.closed) return;
     const events = this.game ? this.game.takeEvents() : [];
+    if (events.length) addPace(events, this.game.players.length);
     const win = events.find((e) => e.type === 'win');
     if (win) {
       const team = this.game.players[win.seat].team;
@@ -289,6 +302,18 @@ export class Room {
     }
     this.schedule(events);
     this.broadcast(events);
+  }
+
+  /** How long the pages need to show what just happened. */
+  showTime(events) {
+    let ms = 0;
+    for (const e of events) {
+      if (GAINS.includes(e.type)) ms += (e.count ?? e.cards.length) * (this.isAuto(e.seat) ? e.watch : e.pace) + (e.type === 'draw' ? 0 : 1200);
+      else if (e.type === 'deal') ms += 1300 + this.game.players[0].hand.length * e.pace;
+      else if (e.type === 'play' && e.card.color === null && e.card.value !== 'roulette') ms += 1300; // the color wheel
+      else if (['swap', 'rotate', 'out', 'flip'].includes(e.type)) ms += 1500;
+    }
+    return ms;
   }
 
   isAuto(seat) {
@@ -311,13 +336,11 @@ export class Room {
       this.turnKey = key;
       clearTimeout(timers.turn);
       // Give people time to see what just happened before a bot answers.
-      const big = events.some((e) => ['penalty', 'swap', 'rotate', 'deal', 'roulette', 'out', 'flip'].includes(e.type));
-      const picked = events.some((e) => e.type === 'play' && e.card.color === null && e.card.value !== 'roulette'); // the color wheel is shown
-      const busy = (big ? 1500 : 0) + (picked ? 1300 : 0) + (events.some((e) => e.type === 'draw') ? 500 : 0);
+      const busy = this.showTime(events);
       // Someone who lost their connection gets a moment to come back before a bot plays for them.
       const away = this.members.get(game.players[game.turn].id)?.bot === false;
       const botWait = away ? 6000 : 1700 + randomInt(900) + busy;
-      const wait = auto ? botWait * this.speed : TURN_MS;
+      const wait = auto ? botWait * this.speed : TURN_MS + busy;
       this.deadline = Date.now() + wait;
       timers.turn = setTimeout(() => this.autoTurn(), wait);
     }
@@ -332,7 +355,7 @@ export class Room {
       const jump = () => {
         if (game.turn !== jumper) this.applyMove(jumper, chooseMove(game, jumper));
       };
-      timers.jump = setTimeout(() => this.attempt(jump, game), (900 + randomInt(600)) * this.speed);
+      timers.jump = setTimeout(() => this.attempt(jump, game), (900 + randomInt(600) + this.showTime(events)) * this.speed);
     }
 
     const p = game.players[played.seat];

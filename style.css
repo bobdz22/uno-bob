@@ -116,6 +116,9 @@ input:not([type=range]) { display: block; width: 100%; max-width: 270px; padding
 .chat-form { display: flex; gap: 8px; }
 .chat-form input { max-width: none !important; min-width: 0; flex: 1; font-size: 1rem !important; }
 .start-bar { position: sticky; bottom: 0; display: flex; justify-content: flex-end; align-items: center; gap: 18px; margin: 0 calc(clamp(12px, 3vw, 40px) * -1); padding: 12px clamp(12px, 3vw, 40px) 16px; background: var(--ink); color: #fff; z-index: 3; }
+.tip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 14px; padding: 10px 16px; border-radius: 14px; background: #ffe9a8; color: var(--ink); font-weight: 700; }
+.tip[hidden] { display: none; }
+.tip span { flex: 1 1 260px; }
 .start-bar p { font-size: 1.1rem; font-weight: 700; }
 
 /* ---------- game ---------- */
@@ -168,7 +171,11 @@ input:not([type=range]) { display: block; width: 100%; max-width: 270px; padding
 #pile i { position: absolute; inset: 0; transform: rotate(var(--r)) translate(var(--dx), var(--dy)); }
 #pile i.landing { animation: land .01s .38s both; }
 @keyframes land { from { opacity: 0; } to { opacity: 1; } }
-#pending { position: absolute; right: -4%; top: -14%; font-size: calc(var(--cw) * .62); font-weight: 900; rotate: 9deg; color: var(--go); -webkit-text-stroke: .2em var(--ink); paint-order: stroke fill; line-height: 1; }
+/* A stack of plus cards that somebody will have to take, glowing over the pile */
+#pending { position: absolute; left: calc(var(--cw) * 2.45); top: calc(var(--cw) * -.35); translate: -50% 0; z-index: 2; pointer-events: none; font-size: calc(var(--cw) * .74); font-weight: 900; color: #fff; -webkit-text-stroke: .17em var(--ink); paint-order: stroke fill; line-height: 1; }
+#pending:empty { display: none; }
+#pending::before { content: ''; position: absolute; z-index: -1; left: 50%; bottom: -.75em; translate: -50% 0; width: 2.7em; height: 2.9em; clip-path: polygon(0 0, 100% 0, 78% 100%, 22% 100%); background: radial-gradient(60% 75% at 50% 78%, #d63cffd9, #8a1fe0a6 55%, #8a1fe000); mix-blend-mode: screen; animation: throb .7s infinite alternate ease-in-out; }
+@keyframes throb { from { opacity: .72; } to { opacity: 1; } }
 
 #status { position: absolute; left: 50%; bottom: calc(var(--hand, 170px) + 22px); translate: -50%; z-index: 3; padding: 7px 18px 4px; border-radius: 11px; background: #0008; font-size: 1.12rem; font-weight: 800; text-align: center; width: max-content; max-width: 92vw; }
 #status.mine { background: var(--go); color: var(--ink); }
@@ -188,7 +195,7 @@ input:not([type=range]) { display: block; width: 100%; max-width: 270px; padding
 .card.can:is(:hover, :focus-visible) { transform: translate(var(--tx), calc(var(--ty) - 20px)); z-index: 50 !important; }
 .card.fresh.can { transform: translate(var(--tx), var(--ty)) rotate(var(--r)) scale(1.15); }
 /* Play or keep the card you drew */
-#drawn { position: absolute; left: 0; right: 0; top: var(--show-y); translate: 0 -50%; z-index: 3; display: flex; justify-content: center; gap: calc(var(--cw) * 1.75); padding: 14px 0; animation: fade .3s .75s both;
+#drawn { position: absolute; left: 0; right: 0; top: var(--show-y); translate: 0 -50%; z-index: 3; display: flex; justify-content: center; gap: calc(var(--cw) * 1.75); padding: 14px 0; animation: fade .2s both;
   background: linear-gradient(90deg, #5a2a9000 12%, #5a2a90c0 32%, #5a2a90c0 38%, #5a2a9000 46%, #5a2a9000 54%, #5a2a90c0 62%, #5a2a90c0 68%, #5a2a9000 88%); }
 #drawn button { width: 118px; padding: 10px 0 7px; border: 3px solid #fff8; border-radius: 9px; font-size: 1.15rem; font-weight: 800; color: #14240a; background: linear-gradient(#8bea4b, #4fbf1c); box-shadow: 0 3px 8px #0006; }
 #drawn #pass { background: linear-gradient(#ffc04d, #f08a1c); color: #2b1500; }
@@ -227,7 +234,7 @@ input:not([type=range]) { display: block; width: 100%; max-width: 270px; padding
 .three #deck, .three #deck.hot, .three #deck:hover { animation: none; transform: none !important; }
 .three #pile { left: 50%; translate: -50% -50%; height: calc(var(--cw) * 1.1); }
 .three #center { top: 49%; }
-.three #pending { right: 4%; top: 2%; }
+.three #pending { left: 50%; top: calc(var(--cw) * -.18); }
 .three .card svg { opacity: 0; }
 .three .card, .three .card.can { filter: none; }
 .three .card.nope { animation: none; }
@@ -322,6 +329,11 @@ button.slice:is(:hover, :focus-visible) b { box-shadow: inset 0 0 0 4px #fff; }
 #fx { position: fixed; inset: 0; pointer-events: none; z-index: 20; overflow: hidden; }
 #fx .flying { position: absolute; width: var(--cw); height: calc(var(--cw) * 1.5); left: 0; top: 0; }
 #fx .shout { position: absolute; translate: -50% -50%; font-size: 2.1rem; font-weight: 900; line-height: 1; color: #fff; white-space: nowrap; -webkit-text-stroke: .22em var(--ink); paint-order: stroke fill; }
+#fx .slam { position: absolute; translate: -50% -50%; font-size: calc(var(--cw) * .98 * var(--small)); font-weight: 900; line-height: 1; color: #fff; white-space: nowrap; -webkit-text-stroke: .15em var(--ink); paint-order: stroke fill; filter: drop-shadow(0 6px 5px #0007); }
+#fx .slam svg { display: block; width: calc(var(--cw) * 1.25 * var(--small)); height: auto; filter: drop-shadow(0 0 1px var(--ink)) drop-shadow(0 0 2px var(--ink)); }
+#fx .solid { position: absolute; width: calc(var(--cw) * 2.1); aspect-ratio: 1; translate: -50% -50%; perspective: 700px; }
+#fx .solid div { position: absolute; inset: 0; transform-style: preserve-3d; }
+#fx .solid i { position: absolute; inset: 0; transform: translateZ(var(--z)); }
 #fx .emote { position: absolute; translate: -50% -50%; font-size: 3.4rem; line-height: 1; }
 #fx .bit { position: absolute; top: -20px; width: 13px; height: 20px; border: 2px solid var(--ink); border-radius: 3px; }
 
