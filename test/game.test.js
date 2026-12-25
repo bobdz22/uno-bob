@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Game, chooseMove, makeDeck, makeNoMercyDeck, RuleError } from '../game.js';
+import { Game, chooseMove, makeDeck, makeNoMercyDeck, makeFlipDeck, RuleError } from '../game.js';
 
 function seeded(seed) {
   return () => {
@@ -366,4 +366,110 @@ test('thousands of random No Mercy games finish and never lose a card', () => {
     }
   }
   assert.ok(ends.empty > 0 && ends.last > 0, JSON.stringify(ends));
+});
+
+// ---------- Flip ----------
+
+/** 'red 5/pink 3' is a card with both sides. Without a slash the other side is a teal 1. */
+const flipCard = (text) => {
+  const [front, back = 'teal 1'] = text.split('/');
+  const { color, value } = card(back);
+  return { ...card(front), back: { color, value } };
+};
+function flipGame(hands, pile, rules) {
+  const s = setup(hands.map(() => ['red 1']), 'red 1', rules, { mode: 'flip' });
+  s.game.players.forEach((p, i) => (p.hand = hands[i].map(flipCard)));
+  s.game.discard = pile.map(flipCard);
+  s.game.color = s.game.top.color;
+  return s;
+}
+
+test('Flip deck: 112 two-sided cards, 26 of each color on both sides', () => {
+  const deck = makeFlipDeck();
+  assert.equal(deck.length, 112);
+  for (const color of ['red', 'yellow', 'green', 'blue']) assert.equal(deck.filter((c) => c.color === color).length, 26);
+  for (const color of ['pink', 'teal', 'orange', 'purple']) assert.equal(deck.filter((c) => c.back.color === color).length, 26);
+  assert.equal(deck.filter((c) => c.value === 'wild2').length, 4);
+  assert.equal(deck.filter((c) => c.back.value === 'wildcolor').length, 4);
+});
+
+test('a Flip card turns everything over, and the bottom of the pile comes up', () => {
+  const { game, id } = flipGame([['red flip/pink 2', 'blue 3/orange 7', 'blue 4/purple 8'], ['green 1/teal 6', 'green 2/pink 9']], ['green 9/orange 5', 'red 4/purple 1']);
+  const before = game.deck.map((c) => c.back);
+  game.play(0, id(0, 0));
+  assert.equal(game.dark, true);
+  assert.deepEqual([game.top.color, game.top.value, game.color], ['orange', '5', 'orange']);
+  assert.deepEqual([game.discard[0].color, game.discard[0].value], ['pink', '2'], 'the Flip card is at the bottom');
+  assert.deepEqual(game.players[1].hand.map((c) => c.color), ['teal', 'pink']);
+  assert.deepEqual(game.deck.map((c) => c.value), before.reverse().map((c) => c.value));
+  const played = game.takeEvents().find((e) => e.type === 'play');
+  assert.deepEqual([played.card.color, played.card.value, played.card.dark], ['red', 'flip', undefined]);
+  assert.equal(game.turn, 1);
+});
+
+test('a wild that turns up after a flip makes way for a colored card', () => {
+  const { game, id } = flipGame([['red flip/pink 2', 'blue 3'], filler], ['green 9/wild', 'red 4/purple 1']);
+  game.play(0, id(0, 0));
+  assert.deepEqual([game.top.value, game.color], ['1', 'purple']);
+  const all = flipGame([['red flip/wildcolor', 'blue 3'], filler], ['red 9/wild']);
+  all.game.play(0, all.id(0, 0));
+  assert.ok(['pink', 'teal', 'orange', 'purple'].includes(all.game.color));
+});
+
+test('Flip action cards: plus 1, Wild plus 2, plus 5, skip everyone and Wild draw color', () => {
+  const light = flipGame([['red draw1', 'wild2', 'blue 1', 'blue 2'], filler, filler], ['red 5']);
+  light.game.play(0, light.id(0, 0));
+  assert.deepEqual([light.sizes(), light.game.turn], [[3, 4, 3], 2]);
+  light.game.turn = 0;
+  light.game.play(0, light.id(0, 0), { color: 'green' });
+  assert.deepEqual([light.sizes(), light.game.turn, light.game.color], [[2, 6, 3], 2, 'green']);
+
+  const dark = flipGame([['pink draw5', 'pink skipall', 'wildcolor', 'pink 1', 'pink 2'], filler, filler], ['pink 5']);
+  dark.game.dark = true;
+  dark.game.play(0, dark.id(0, 0));
+  assert.deepEqual([dark.sizes(), dark.game.turn], [[4, 8, 3], 2]);
+  dark.game.turn = 0;
+  dark.game.play(0, dark.id(0, 0));
+  assert.equal(dark.game.turn, 0, 'skip everyone: you go again');
+  assert.throws(() => dark.game.play(0, dark.id(0, 0), { color: 'red' }), /Pick a color/);
+  dark.game.deck.push(...['teal 3', 'wild', 'orange 4'].map(flipCard));
+  dark.game.play(0, dark.id(0, 0), { color: 'teal' });
+  assert.deepEqual([dark.sizes(), dark.game.turn], [[2, 11, 3], 2], 'draws until teal shows up');
+});
+
+test('in Flip you see the other side of every card but your own', () => {
+  const { game } = flipGame([['red 1/pink 2', 'blue 3/teal 4'], ['green 1/orange 6', 'green 2/purple 9']], ['green 9']);
+  const view = game.view(0);
+  assert.deepEqual(view.players[1].backs, [{ color: 'orange', value: '6', dark: true }, { color: 'purple', value: '9', dark: true }]);
+  assert.equal(view.players[0].backs, undefined);
+  assert.equal(JSON.stringify(view.hand).includes('pink'), false);
+  assert.equal(JSON.stringify(view).includes('"back"'), false);
+  assert.equal(view.deckBack.dark, true);
+});
+
+test('hundreds of random Flip games finish and never lose a card', () => {
+  let flips = 0;
+  for (let count = 2; count <= 12; count++) {
+    for (let seed = 0; seed < 60; seed++) {
+      const rng = seeded(count * 1000 + seed);
+      const rules = { stacking: seed % 2 === 0, jumpIn: seed % 3 === 0, drawToPlay: seed % 5 === 0, forcePlay: seed % 7 === 0, sevenZero: true };
+      const game = new Game({ players: Array.from({ length: count }, (_, i) => ({ id: i })), mode: 'flip', rules, rng });
+      let moves = 0;
+      while (!game.over) {
+        assert.ok(++moves < 20000, `stuck: ${JSON.stringify({ count, seed })}`);
+        let seat = game.turn;
+        const jumper = game.players.findIndex((p, i) => i !== seat && p.hand.some((c) => game.canPlay(i, c)));
+        if (jumper >= 0 && rng() < 0.5) seat = jumper;
+        const m = chooseMove(game, seat);
+        if (m.type === 'play') game.play(seat, m.cardId, m);
+        else game[m.type](seat);
+        flips += game.takeEvents().filter((e) => e.type === 'flip').length;
+        const cards = [...game.deck, ...game.discard, ...game.players.flatMap((p) => p.hand)];
+        assert.equal(new Set(cards.map((c) => c.id)).size, count > 7 ? 224 : 112);
+        assert.ok(cards.every((c) => c.color === null || game.colors.includes(c.color)), 'every card shows the same side');
+        assert.ok(game.colors.includes(game.color));
+      }
+    }
+  }
+  assert.ok(flips > 500);
 });

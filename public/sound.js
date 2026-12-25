@@ -54,6 +54,7 @@ const SOUNDS = {
   uno: () => [523, 659, 784].forEach((f, i) => tone(f, i * 0.08, 0.2, { type: 'square', gain: 0.12 })),
   bad: () => { tone(300, 0, 0.18, { type: 'sawtooth', gain: 0.13, slide: 0.6 }); tone(200, 0.16, 0.28, { type: 'sawtooth', gain: 0.13, slide: 0.5 }); },
   reverse: () => tone(300, 0, 0.25, { slide: 2.2 }),
+  flip: () => { swish(0, 0.35, 900, 1.6); tone(180, 0, 0.5, { slide: 3, gain: 0.2 }); tone(90, 0.3, 0.5, { type: 'sawtooth', gain: 0.1, slide: 0.7 }); },
   win: () => [523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone(f, i * 0.12, 0.28, { gain: 0.28 })),
   lose: () => [392, 349, 294].forEach((f, i) => tone(f, i * 0.18, 0.3)),
   pop: () => tone(520, 0, 0.08, { slide: 1.6, gain: 0.18 }),

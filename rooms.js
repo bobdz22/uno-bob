@@ -311,7 +311,7 @@ export class Room {
       this.turnKey = key;
       clearTimeout(timers.turn);
       // Give people time to see what just happened before a bot answers.
-      const big = events.some((e) => ['penalty', 'swap', 'rotate', 'deal', 'roulette', 'out'].includes(e.type));
+      const big = events.some((e) => ['penalty', 'swap', 'rotate', 'deal', 'roulette', 'out', 'flip'].includes(e.type));
       const picked = events.some((e) => e.type === 'play' && e.card.color === null && e.card.value !== 'roulette'); // the color wheel is shown
       const busy = (big ? 1500 : 0) + (picked ? 1300 : 0) + (events.some((e) => e.type === 'draw') ? 500 : 0);
       // Someone who lost their connection gets a moment to come back before a bot plays for them.

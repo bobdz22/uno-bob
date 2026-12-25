@@ -1,4 +1,4 @@
-import { cardSvg, backSvg, cardLabel, avatarSvg, randomAvatar, iconSvg, ringSvg, setLook, HEX, PACE, WHEEL_TIME, drawGap } from './art.js';
+import { cardSvg, backSvg, cardLabel, avatarSvg, randomAvatar, iconSvg, ringSvg, setLook, HEX, DARK, wheelColors, PACE, WHEEL_TIME, drawGap } from './art.js';
 import { sound, getVolume, setVolume } from './sound.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -20,6 +20,7 @@ const EMOTES = ['😂', '😭', '😡', '😎', '👀', '🔥', '🤡', '👏'];
 const MODES = {
   classic: ['Classic', 'The game everyone knows, with the house rules you like.'],
   nomercy: ['No Mercy', 'Brutal cards up to +10. Stack them. Hold 25 cards and you\'re out.'],
+  flip: ['Flip', 'Two-sided cards. A Flip card turns everything over to the dark side.'],
 };
 const RULES = {
   stacking: ['Stacking', 'Answer a +2 with a +2, or a +4 with a +4, to pass the total on.'],
@@ -259,7 +260,7 @@ function renderLobby() {
   $('#rules').innerHTML =
     `<div class="teams" role="group" aria-label="Teams">${['Solo', 'Teams of 2', 'Teams of 3'].map((t, i) => `<button data-key="t${i}" data-team="${i + 1}" aria-pressed="${teamSize === i + 1}" ${off}>${t}</button>`).join('')}</div>` +
     Object.entries(RULES)
-      .filter(([key]) => !brutal || key === 'jumpIn')
+      .filter(([key]) => (brutal ? key === 'jumpIn' : state.mode !== 'flip' || key !== 'sevenZero'))
       .map(([key, [name, text]]) => `<label class="rule"><b>${name}</b><small>${text}</small><input type="checkbox" role="switch" data-key="${key}" data-rule="${key}" ${rules[key] ? 'checked' : ''} ${off}></label>`)
       .join('') +
     (brutal ? '<div class="rule fixed"><b>Always on</b><small>Stacking any draw card of equal or higher value, 7-0, draw to play and force play.</small></div>' : '') +
@@ -338,7 +339,7 @@ function renderGame(before) {
       const shown = Math.min(p.count, 9);
       const fan = Array.from({ length: shown }, (_, c) => {
         const off = c - (shown - 1) / 2;
-        return `<i style="--r:${off * 5}deg;--dy:${off * off * 0.9}px">${backSvg()}</i>`;
+        return `<i style="--r:${off * 5}deg;--dy:${off * off * 0.9}px">${p.backs?.[c] ? cardSvg(p.backs[c]) : backSvg()}</i>`;
       }).join('');
       return `<div class="seat ${g.turn === i && !over ? 'turn' : ''} ${awayIds.has(p.id) ? 'away' : ''} ${p.out ? 'out' : ''}" data-seat="${i}" style="--x:${x}%;--y:${y}%;--px:${px}%;--py:${plateY}%;--fs:${(1 - 0.24 * sin).toFixed(2)};--fx:${(fx - px).toFixed(2)}vw;--fy:${(fanY - plateY).toFixed(2)}dvh">
         <div class="who"><div class="plate">${teamName(p)}${esc(p.name)}${timerBar(i)}</div>
@@ -371,6 +372,7 @@ function renderGame(before) {
   const top = g.pile.at(-1);
   $('#pile').setAttribute('role', 'img');
   $('#pile').setAttribute('aria-label', `Top card: ${cardLabel(top)}. Color is ${g.color}.`);
+  if (g.mode === 'flip') $('#deck').innerHTML = g.deckBack ? cardSvg(g.deckBack) : backSvg();
   $('#pending').textContent = g.pending ? `+${g.pending}` : '';
   const deck = $('#deck');
   deck.disabled = !g.canDraw;
@@ -405,7 +407,7 @@ function renderGame(before) {
   renderResults();
 }
 
-const ORDER = { red: 0, blue: 1, green: 2, yellow: 3, null: 4 };
+const ORDER = { red: 0, blue: 1, green: 2, yellow: 3, pink: 0, purple: 1, teal: 2, orange: 3, null: 4 };
 function renderHand() {
   const g = state.game;
   const box = $('#hand');
@@ -439,6 +441,10 @@ function renderHand() {
       el = document.createElement('button');
       el.className = 'card';
       el.dataset.id = c.id;
+    }
+    const face = `${c.color} ${c.value} ${!!c.dark}`;
+    if (el.dataset.face !== face) {
+      el.dataset.face = face;
       el.innerHTML = cardSvg(c);
       el.setAttribute('aria-label', cardLabel(c));
     }
@@ -551,11 +557,12 @@ function shout(target, text, { delay = 0, color = '#fff', size = 2.1, hold = 100
 }
 
 // The color wheel: four thick slices, tilted like the table. Order: top, right, bottom, left.
-const wheelHtml = (tag) => `<div class="disc">${['green', 'yellow', 'red', 'blue']
+const wheelHtml = (tag, dark) => `<div class="disc">${wheelColors(dark)
   .map((c) => `<${tag} class="slice" data-pick="${c}" ${tag === 'button' ? `aria-label="${c[0].toUpperCase()}${c.slice(1)}"` : ''}>${Array.from({ length: 15 }, (_, z) => `<i style="--z:${z * 2}px"></i>`).join('')}<b></b></${tag}>`).join('')}</div>`;
 
 /** Put a wheel over the pile, but never outside the screen. */
 function placeWheel(el) {
+  if (el.id === 'color-dialog') $('#wheel').innerHTML = wheelHtml('button', state.game.dark);
   const p = middle($('#pile'));
   el.style.left = `${p.x}px`;
   el.style.top = `${Math.max(110, p.y - 46)}px`;
@@ -566,7 +573,7 @@ function showWheel(color, { delay = 0, spin = false } = {}) {
   if (document.hidden) return;
   const el = document.createElement('div');
   el.className = 'wheel';
-  el.innerHTML = wheelHtml('span');
+  el.innerHTML = wheelHtml('span', DARK.includes(color));
   $('#fx').append(el);
   placeWheel(el);
   delay *= PACE;
@@ -682,6 +689,9 @@ function playEvents({ events, game }, from) {
     } else if (e.type === 'out') {
       shout(seat, 'Knocked out!', { delay: at + 500, color: '#ff5a48', size: 2.8, hold: 1900 });
       later(at + 500, () => sound('lose'));
+    } else if (e.type === 'flip') {
+      shout(pile, e.dark ? 'Dark side!' : 'Light side!', { delay: at + 150, size: 3, color: e.dark ? '#d58bff' : '#ffe95c', hold: 1100 });
+      later(at + 100, () => sound('flip'));
     } else if (e.type === 'uno') {
       shout(seat, 'UNO!', { color: '#ffc629', size: 3 });
       sound('uno');
@@ -786,7 +796,7 @@ async function playCard(id, el) {
       if (!move.color) return table?.takeBack();
       showWheel(move.color);
     } else if (card.color === null) {
-      move.color = 'red'; // last card, the color no longer matters
+      move.color = wheelColors(g.dark)[0]; // last card, the color no longer matters
     }
     if (g.needsTarget.includes(id)) {
       $('#targets').innerHTML = g.players
@@ -839,6 +849,19 @@ const HELP = {
       ['red 0', 'Everyone passes their hand along.'],
     ],
   },
+  flip: {
+    intro: "Every card has a light side and a dark side. You start on the light side. Get rid of all your cards like in Classic. You see the other side of your friends' cards and of the deck, but not of your own cards!",
+    cards: [
+      ['blue flip', 'Everything turns over: the pile, the deck and all hands. Play goes on with the other side until the next Flip.'],
+      ['green draw1', 'Light side. The next player draws 1 and misses their turn.'],
+      ['red skip', 'Light side. The next player misses their turn.'],
+      ['wild2', 'Light side. Pick the color, and the next player draws 2.'],
+      ['teal draw5', 'Dark side. The next player draws 5 and misses their turn.'],
+      ['purple skipall', 'Dark side. Everyone else is skipped. Take another turn.'],
+      ['orange reverse', 'Both sides. Play changes direction.'],
+      ['dark wildcolor', 'Dark side. Pick a color. The next player draws until that color shows up.'],
+    ],
+  },
 };
 
 function renderHelp(mode) {
@@ -847,7 +870,8 @@ function renderHelp(mode) {
   $('#help-cards').innerHTML = HELP[mode].cards
     .map(([name, text]) => {
       const [a, b] = name.split(' ');
-      return `<dt>${cardSvg(b ? { color: a, value: b } : { color: null, value: a }, null, mode)}</dt><dd>${text}</dd>`;
+      const dark = a === 'dark' || DARK.includes(a); // 'dark wild' is a wild on the dark side
+      return `<dt>${cardSvg({ color: b && a !== 'dark' ? a : null, value: b ?? a, dark }, null, mode)}</dt><dd>${text}</dd>`;
     })
     .join('');
 }
@@ -1003,7 +1027,6 @@ for (const el of $$('[data-chat]')) {
   });
 }
 $('#ring').innerHTML = ringSvg;
-$('#wheel').innerHTML = wheelHtml('button');
 $('#color-dialog').addEventListener('click', (e) => {
   // Clicking next to the wheel puts the card back
   if (e.target.id === 'color-dialog' && !e.target.classList.contains('must')) e.target.close();
