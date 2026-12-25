@@ -1,6 +1,7 @@
 // Pure game rules. No timers and no networking, so it can be tested on its own.
 
 export const COLORS = ['red', 'yellow', 'green', 'blue'];
+export const DARK_COLORS = ['pink', 'teal', 'orange', 'purple']; // the other side of the Flip cards
 export const DEFAULT_RULES = {
   stacking: true,
   forcePlay: false,
@@ -8,12 +9,12 @@ export const DEFAULT_RULES = {
   jumpIn: false,
   sevenZero: false,
 };
-export const MODES = ['classic', 'nomercy'];
+export const MODES = ['classic', 'nomercy', 'flip'];
 // No Mercy always plays with these. Jump in stays optional.
 const NO_MERCY_RULES = { stacking: true, sevenZero: true, drawToPlay: true, forcePlay: true };
 export const MERCY_LIMIT = 25; // this many cards and you are out
 /** How many cards each draw card is worth. */
-const DRAWS = { draw2: 2, draw4: 4, wild4: 4, rdraw4: 4, draw6: 6, draw10: 10 };
+const DRAWS = { draw1: 1, wild2: 2, draw5: 5, draw2: 2, draw4: 4, wild4: 4, rdraw4: 4, draw6: 6, draw10: 10 };
 export const CATCH_GRACE_MS = 1500;
 const HAND_SIZE = 7;
 
@@ -66,10 +67,32 @@ export function makeNoMercyDeck(copies = 1) {
   return deck;
 }
 
+/**
+ * 112 two-sided cards. A card has the side in play (color, value) and its other side (back).
+ * Mattel does not publish which sides belong together, so they are paired at random for every game.
+ */
+export function makeFlipDeck(copies = 1, shuffle = (cards) => cards) {
+  const side = (colors, actions, wilds) => {
+    const faces = [];
+    for (let n = 0; n < 2 * copies; n++) {
+      for (const color of colors) {
+        for (let v = 1; v <= 9; v++) faces.push({ color, value: String(v) });
+        for (const value of actions) faces.push({ color, value });
+      }
+      for (const value of wilds) faces.push({ color: null, value }, { color: null, value });
+    }
+    return shuffle(faces);
+  };
+  const light = side(COLORS, ['draw1', 'skip', 'reverse', 'flip'], ['wild', 'wild2']);
+  const dark = side(DARK_COLORS, ['draw5', 'skipall', 'reverse', 'flip'], ['wild', 'wildcolor']);
+  // Numbered after shuffling, so an id says nothing about the hidden side.
+  return light.map((face, i) => ({ id: i + 1, ...face, back: dark[i] }));
+}
+
 export class Game {
   /**
    * players: [{ id, name, avatar }] in seat order
-   * mode: 'classic' or 'nomercy'
+   * mode: 'classic', 'nomercy' or 'flip'
    * teamSize: 1, 2 or 3. Seats alternate between teams.
    */
   constructor({ players, mode = 'classic', rules = {}, teamSize = 1, rng = Math.random, now = Date.now }) {
@@ -81,7 +104,9 @@ export class Game {
     this.now = now;
     this.mode = mode;
     this.noMercy = mode === 'nomercy';
-    this.rules = { ...DEFAULT_RULES, ...rules, ...(this.noMercy ? NO_MERCY_RULES : {}) };
+    this.twoSided = mode === 'flip';
+    this.dark = false; // which side of the Flip cards is in play
+    this.rules = { ...DEFAULT_RULES, ...rules, ...(this.noMercy ? NO_MERCY_RULES : {}), ...(this.twoSided ? { sevenZero: false } : {}) };
     this.teamSize = teamSize;
     const teams = players.length / teamSize;
     this.players = players.map((p, i) => ({
@@ -92,7 +117,10 @@ export class Game {
       oneSince: 0,
       out: false, // knocked out by the Mercy rule
     }));
-    this.deck = this.shuffle(this.noMercy ? makeNoMercyDeck(players.length > 6 ? 2 : 1) : makeDeck(players.length > 7 ? 2 : 1));
+    const copies = players.length > (this.noMercy ? 6 : 7) ? 2 : 1;
+    this.deck = this.shuffle(
+      this.twoSided ? makeFlipDeck(copies, (cards) => this.shuffle(cards)) : this.noMercy ? makeNoMercyDeck(copies) : makeDeck(copies),
+    );
     this.discard = [];
     this.aside = []; // hands of knocked out players, back in play at the next reshuffle
     this.roulette = false; // the current player has to pick a color and draw until they find it
@@ -114,6 +142,21 @@ export class Game {
 
   get top() {
     return this.discard[this.discard.length - 1];
+  }
+
+  /** The colors you can pick now. */
+  get colors() {
+    return this.dark ? DARK_COLORS : COLORS;
+  }
+
+  /** The side of a card that is in play, without giving away the other one. */
+  face({ id, color, value }) {
+    return this.dark ? { id, color, value, dark: true } : { id, color, value };
+  }
+
+  /** The other side of a card. In Flip everyone sees it, except the player holding the card. */
+  backOf(card) {
+    return this.dark ? card.back : { ...card.back, dark: true };
   }
 
   get over() {
@@ -215,7 +258,7 @@ export class Game {
     if (!this.canPlay(seat, card)) {
       throw new RuleError(seat === this.turn ? 'That card does not match.' : 'It is not your turn.');
     }
-    if (this.needsColor(card) && !COLORS.includes(color)) throw new RuleError('Pick a color.');
+    if (this.needsColor(card) && !this.colors.includes(color)) throw new RuleError('Pick a color.');
     const swapping = this.needsTarget(seat, card);
     if (swapping && (!Number.isInteger(target) || target === seat || !this.players[target] || this.players[target].out)) {
       throw new RuleError('Pick a player to swap hands with.');
@@ -227,7 +270,7 @@ export class Game {
     if (card.value !== 'roulette') this.color = card.color ?? color;
     this.turn = seat;
     this.drawn = null;
-    this.emit('play', { seat, card, color: this.color, jumped });
+    this.emit('play', { seat, card: this.face(card), at: index, color: this.color, jumped });
     if (card.value === 'discard') {
       const extra = player.hand.filter((c) => c.color === card.color);
       player.hand = player.hand.filter((c) => c.color !== card.color);
@@ -259,6 +302,12 @@ export class Game {
       this.emit('reverse', { dir: this.dir });
       this.pending += 4;
       if (this.active.length === 2) steps = 2; // with two players it comes back to you
+    } else if (card.value === 'flip') {
+      this.turnOver(seat);
+    } else if (card.value === 'wildcolor') {
+      const victim = this.seatAfter(seat);
+      this.emit('penalty', { seat: victim, count: this.giveUntil(victim, this.color).length });
+      steps = 2;
     } else if (DRAWS[card.value]) {
       this.pending += DRAWS[card.value];
     } else if (card.value === 'roulette') {
@@ -277,6 +326,24 @@ export class Game {
       this.emit('rotate', { dir: this.dir });
     }
     this.advance(steps);
+  }
+
+  /** A Flip card was played: the pile, the deck and every hand turn over. */
+  turnOver(seat) {
+    this.dark = !this.dark;
+    for (const c of [...this.deck, ...this.discard, ...this.players.flatMap((p) => p.hand)]) {
+      const { color, value } = c;
+      Object.assign(c, c.back);
+      c.back = { color, value };
+    }
+    // Turning over a stack puts its bottom card on top.
+    this.deck.reverse();
+    this.discard.reverse();
+    // Nobody picked a color for a wild that turns up, so go on with the next card that has one.
+    const colored = this.discard.findLastIndex((c) => c.color !== null);
+    if (colored >= 0) this.discard.push(...this.discard.splice(colored, 1));
+    this.color = this.top.color ?? this.colors[Math.floor(this.rng() * 4)];
+    this.emit('flip', { seat, dark: this.dark });
   }
 
   // Being handed a single card by a 7 or 0 is not something you can call in time.
@@ -325,15 +392,20 @@ export class Game {
     if (!COLORS.includes(color)) throw new RuleError('Pick a color.');
     this.roulette = false;
     this.color = color;
+    this.emit('roulette', { seat, color, cards: this.giveUntil(seat, color) });
+    this.checkMercy(seat);
+    this.advance();
+  }
+
+  /** Draws until the color shows up. Wilds don't count. */
+  giveUntil(seat, color) {
     const cards = [];
     let card;
     do {
       [card] = this.give(seat, 1);
       if (card) cards.push(card);
     } while (card && card.color !== color);
-    this.emit('roulette', { seat, color, cards });
-    this.checkMercy(seat);
-    this.advance();
+    return cards;
   }
 
   give(seat, count) {
@@ -410,15 +482,18 @@ export class Game {
         out: p.out,
         uno: p.uno && p.hand.length === 1,
         catchable: i !== seat && this.canCatch(i),
+        ...(this.twoSided && i !== seat && { backs: p.hand.map((c) => this.backOf(c)) }),
       })),
-      hand: me ? me.hand : [],
+      hand: me ? me.hand.map((c) => this.face(c)) : [],
       playable: me ? me.hand.filter((c) => this.canPlay(seat, c)).map((c) => c.id) : [],
       needsTarget: me ? me.hand.filter((c) => this.needsTarget(seat, c)).map((c) => c.id) : [],
       canDraw: !!me && this.canDraw(seat),
       canPass: !!me && this.canPass(seat),
       canUno: !!me && this.canCallUno(seat),
-      pile: this.discard.slice(-4),
+      pile: this.discard.slice(-4).map((c) => this.face(c)),
       deck: this.deck.length,
+      dark: this.dark,
+      deckBack: this.twoSided && this.deck.length ? this.backOf(this.deck.at(-1)) : null,
       color: this.color,
       turn: this.turn,
       dir: this.dir,
@@ -429,7 +504,7 @@ export class Game {
       teamSize: this.teamSize,
       winner: this.winner,
       // Everyone's cards are shown once the game is over.
-      reveal: this.over ? this.players.map((p) => p.hand) : null,
+      reveal: this.over ? this.players.map((p) => p.hand.map((c) => this.face(c))) : null,
     };
   }
 }
@@ -438,7 +513,7 @@ export class Game {
 export function chooseMove(game, seat) {
   const me = game.players[seat];
   const held = (color) => me.hand.filter((c) => c.color === color).length;
-  const bestColor = () => COLORS.reduce((a, b) => (held(b) > held(a) ? b : a));
+  const bestColor = () => game.colors.reduce((a, b) => (held(b) > held(a) ? b : a));
   if (game.roulette && seat === game.turn) return { type: 'color', color: bestColor() };
   const options = me.hand.filter((c) => game.canPlay(seat, c));
   if (!options.length) return { type: game.canPass(seat) ? 'pass' : 'draw' };

@@ -17,6 +17,10 @@ body {
 body[data-color=blue] { --felt: #2064b4; }
 body[data-color=green] { --felt: #2f8a3f; }
 body[data-color=yellow] { --felt: #c98d06; }
+body[data-color=pink] { --felt: #8c0d4c; }
+body[data-color=teal] { --felt: #07604f; }
+body[data-color=orange] { --felt: #9c4a06; }
+body[data-color=purple] { --felt: #451254; }
 /* No Mercy: a burst behind everything and a meaner red */
 body[data-mode=nomercy] { background: repeating-conic-gradient(from 4deg at 50% 45%, #0000 0 8deg, #0003 8deg 16deg) fixed, radial-gradient(ellipse at 50% 42%, var(--felt), color-mix(in oklab, var(--felt), #000 72%)) fixed; }
 h1, h2, p { margin: 0; }
@@ -93,7 +97,7 @@ input:not([type=range]) { display: block; width: 100%; max-width: 270px; padding
 .rule input:checked::after { transform: translateX(22px); }
 .rule input:disabled { cursor: default; opacity: .75; }
 .rule.fixed { grid-template-columns: 1fr; cursor: default; }
-.modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0 20px; }
+.modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 12px 0 20px; }
 .modes button { display: grid; justify-items: center; align-content: start; gap: 5px; padding: 12px 8px 10px; border: 3px solid var(--line); border-radius: 14px; background: none; text-align: center; line-height: 1.2; }
 .modes .mini { width: 52px; height: 78px; margin-bottom: 4px; transition: transform .2s; }
 .modes [aria-pressed=true] { border-color: var(--ink); background: var(--go); }
@@ -292,10 +296,18 @@ input[type=range] { width: 100%; accent-color: var(--ink); height: 30px; margin:
 .slice i { transform: translateZ(var(--z)); }
 button.slice:is(:hover, :focus-visible) { transform: translate3d(calc(var(--ox) * 11%), calc(var(--oy) * 11%), 16px); outline: 0; }
 button.slice:is(:hover, :focus-visible) b { box-shadow: inset 0 0 0 4px #fff; }
-[data-pick=green] { --c: #4bd91f; --side: #258a0b; --round: 100% 0 0 0; --ox: -1; --oy: -1; left: 0; top: 0; }
-[data-pick=yellow] { --c: #ffdf12; --side: #b88a00; --round: 0 100% 0 0; --ox: 1; --oy: -1; left: 50%; top: 0; }
-[data-pick=red] { --c: #f5381b; --side: #96150a; --round: 0 0 100% 0; --ox: 1; --oy: 1; left: 50%; top: 50%; }
-[data-pick=blue] { --c: #2fb4ff; --side: #0f62ad; --round: 0 0 0 100%; --ox: -1; --oy: 1; left: 0; top: 50%; }
+[data-pick=teal] { --c: #16c9a2; --side: #07604c; }
+[data-pick=orange] { --c: #ff9a2b; --side: #a34f04; }
+[data-pick=pink] { --c: #ff2f92; --side: #8f0a4b; }
+[data-pick=purple] { --c: #9a3fb8; --side: #420f52; }
+.slice:nth-child(1) { --round: 100% 0 0 0; --ox: -1; --oy: -1; left: 0; top: 0; }
+.slice:nth-child(2) { --round: 0 100% 0 0; --ox: 1; --oy: -1; left: 50%; top: 0; }
+.slice:nth-child(3) { --round: 0 0 100% 0; --ox: 1; --oy: 1; left: 50%; top: 50%; }
+.slice:nth-child(4) { --round: 0 0 0 100%; --ox: -1; --oy: 1; left: 0; top: 50%; }
+[data-pick=green] { --c: #4bd91f; --side: #258a0b; }
+[data-pick=yellow] { --c: #ffdf12; --side: #b88a00; }
+[data-pick=red] { --c: #f5381b; --side: #96150a; }
+[data-pick=blue] { --c: #2fb4ff; --side: #0f62ad; }
 #targets { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
 #targets button { display: grid; justify-items: center; gap: 4px; padding: 10px 4px 7px; border: 3px solid var(--ink); border-radius: 14px; background: #fff; line-height: 1.15; overflow-wrap: anywhere; }
 #targets button:hover { background: var(--go); }

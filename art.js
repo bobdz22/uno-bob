@@ -7,10 +7,17 @@ export const WHEEL_TIME = 900;
 /** Time between two cards leaving the deck. */
 export const drawGap = (count) => Math.min(150, 1000 / count);
 
-export const HEX = { red: '#dd2418', yellow: '#f9cd0a', green: '#36962f', blue: '#0d5fc0' };
+export const HEX = {
+  red: '#dd2418', yellow: '#f9cd0a', green: '#36962f', blue: '#0d5fc0',
+  pink: '#e8147c', teal: '#0fa081', orange: '#f5871c', purple: '#6b1c7c', // the dark side of the Flip cards
+};
+export const DARK = ['pink', 'teal', 'orange', 'purple'];
+/** The four colors to pick from, as they sit on the wheel: top, right, bottom, left. */
+export const wheelColors = (dark) => (dark ? ['teal', 'orange', 'pink', 'purple'] : ['green', 'yellow', 'red', 'blue']);
 export const NAMES = {
   skip: 'skip', reverse: 'reverse', draw2: 'plus 2', wild: 'Wild', wild4: 'Wild plus 4',
   draw4: 'plus 4', discard: 'discard all', skipall: 'skip everyone',
+  draw1: 'plus 1', wild2: 'Wild plus 2', draw5: 'plus 5', flip: 'flip', wildcolor: 'Wild draw color',
   rdraw4: 'Wild reverse plus 4', draw6: 'Wild plus 6', draw10: 'Wild plus 10', roulette: 'Wild color roulette',
 };
 
@@ -39,10 +46,10 @@ const TYPE = {
 };
 
 /** A printed shape: solid color, black outline, and a black shadow towards the lower left. */
-function print(d, color, { edge = 9, drop = 6, fat = 0, turn = 0, rule = 'nonzero' } = {}) {
+function print(d, color, { edge = 9, drop = 6, fat = 0, turn = 0, rule = 'nonzero', ink = INK } = {}) {
   const spin = turn ? ` transform="rotate(${turn})"` : '';
   const black = `<path d="${d}"${spin} stroke-width="${fat + edge}"/>`;
-  return `<g fill-rule="${rule}" stroke-linejoin="round"><g fill="${INK}" stroke="${INK}"><g transform="translate(${-drop} ${drop * 0.8})">${black}</g>${black}</g>
+  return `<g fill-rule="${rule}" stroke-linejoin="round"><g fill="${ink}" stroke="${ink}"><g transform="translate(${-drop} ${drop * 0.8})">${black}</g>${black}</g>
     <path d="${d}"${spin} fill="${color}" stroke="${color}" stroke-width="${fat}"/></g>`;
 }
 const at = (x, y, scale, body) => `<g transform="translate(${x} ${y}) scale(${scale})">${body}</g>`;
@@ -71,10 +78,11 @@ const minis = (list, tilt = 18) =>
 const OVAL = (fill) => `<ellipse rx="33" ry="62" transform="translate(50 75) rotate(27)" fill="${fill}"/>`;
 
 /** The four-color oval. Once a color is picked, the other three fade. */
-function fourColors(chosen) {
+function fourColors(chosen, dark, bare) {
+  const [a, b, c, d] = dark ? ['teal', 'orange', 'pink', 'purple'] : ['red', 'blue', 'yellow', 'green'];
   const part = (color, d) => `<path d="M0 0${d}z" fill="${HEX[color]}"${chosen && chosen !== color ? ' opacity=".22"' : ''}/>`;
-  return `<g transform="translate(50 75) rotate(27)"><ellipse rx="35.5" ry="64.5" fill="#fff"/><ellipse rx="33" ry="62" fill="${INK}"/>
-    ${part('red', 'V-62A33 62 0 0 0-33 0')}${part('blue', 'V-62A33 62 0 0 1 33 0')}${part('yellow', 'H-33A33 62 0 0 0 0 62')}${part('green', 'H33A33 62 0 0 1 0 62')}</g>`;
+  return `<g transform="translate(50 75) rotate(27)">${bare ? '' : `<ellipse rx="35.5" ry="64.5" fill="#fff"/>`}<ellipse rx="33" ry="62" fill="${INK}"/>
+    ${part(a, 'V-62A33 62 0 0 0-33 0')}${part(b, 'V-62A33 62 0 0 1 33 0')}${part(c, 'H-33A33 62 0 0 0 0 62')}${part(d, 'H33A33 62 0 0 1 0 62')}</g>`;
 }
 
 const wheel = (chosen) => {
@@ -85,7 +93,7 @@ const wheel = (chosen) => {
     <circle r="8" fill="#fff" stroke="${INK}" stroke-width="2"/><path d="M-8-47H8L0-26z" fill="#fff" stroke="${INK}" stroke-width="2.4" stroke-linejoin="round"/>`;
 };
 
-const PLUS = { draw2: '+2', draw4: '+4', wild4: '+4', rdraw4: '+4', draw6: '+6', draw10: '+10' };
+const PLUS = { draw1: '+1', wild2: '+2', draw5: '+5', draw2: '+2', draw4: '+4', wild4: '+4', rdraw4: '+4', draw6: '+6', draw10: '+10' };
 const underline = (v) => v === '6' || v === '9';
 const line = 'M-30 64H22L20 75H-32z';
 
@@ -127,6 +135,50 @@ function center(value, color, chosen) {
   return fourColors(chosen) + text;
 }
 
+// ---------- Flip cards ----------
+
+// A card with an arrow swinging around it, a round arrow, and a stack with a card on its way up
+const FLIP_CARD = 'M-14-54H30Q42-54 42-42V42Q42 54 30 54H-14Q-26 54-26 42V26H-15V41Q-15 43-13 43H29Q31 43 31 41V-41Q31-43 29-43H-13Q-15-43-15-41V-24H-26V-42Q-26-54-14-54z';
+const FLIP_ARROW = 'M-24-24C-50-18-64-6-58 5C-50 18-22 20-2 20V33L30 9-2-13V1C-22 1-40-1-39-7C-38-12-30-14-24-15z';
+const ROUND = (() => {
+  const p = (r, degrees) => [r * Math.cos((degrees * Math.PI) / 180), r * Math.sin((degrees * Math.PI) / 180)].map((n) => n.toFixed(1)).join(' ');
+  return `M${p(48, 52)}A48 48 0 1 1 ${p(48, 348)}L${p(37, 348)}A37 37 0 1 0 ${p(37, 52)}zM18-10H66L43 21z`;
+})();
+const flipMark = (color, options) => print(FLIP_CARD, color, options) + print(FLIP_ARROW, color, options);
+const stack = (color, paper) => {
+  const plate = (y) => `<path d="M-46 ${y}L0 ${y - 25} 46 ${y} 0 ${y + 25}z" fill="${color}" stroke="${paper}" stroke-width="5" stroke-linejoin="round"/>`;
+  return [44, 35, 26, 17, 8].map(plate).join('') + plate(-22) + `<path d="M0-68L20-44H8V-20H-8V-44H-20z" fill="${color}" stroke="${paper}" stroke-width="5" stroke-linejoin="round"/>`;
+};
+
+/** The symbol of a Flip card, about 100 high. White on the light side, black on the dark side. */
+function flipSymbol(value, dark, options) {
+  const color = dark ? INK : '#fff';
+  const o = { ink: dark ? '#fff' : INK, ...options };
+  if (value === 'flip') return flipMark(color, o);
+  if (value === 'skip') return skip(color, o);
+  if (value === 'skipall') return print(ROUND, color, o);
+  if (value === 'reverse') return reverse(color, o);
+  if (value === 'wildcolor') return stack(color, o.ink);
+  return type(PLUS[value] ?? value, color, o) + (underline(value) ? print(line, color, o) : '');
+}
+
+let shades = 0;
+function flipCard({ color, value, dark }, chosen) {
+  const paper = dark ? INK : '#fff';
+  const fill = color ? HEX[color] : dark ? '#d8d5d6' : INK;
+  // Dark cards are lit from the middle. Every drawing needs its own name for the shading.
+  const shade = `shade${shades++}`;
+  const light = dark ? `<defs><radialGradient id="${shade}"><stop offset=".25" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="${color ? 0.36 : 0.14}"/></radialGradient></defs><rect x="5.5" y="5.5" width="89" height="139" rx="8" fill="url(#${shade})"/>` : '';
+  const oval = `<ellipse rx="33.5" ry="63" transform="translate(50 75) rotate(27)" fill="none" stroke="${paper}" stroke-width="4.6"/>`;
+  const wide = value.length > 1 && PLUS[value];
+  const big = value === 'wild' ? '' : at(50, 75, wide ? 0.5 : value === 'wildcolor' ? 0.62 : TYPE[value] ? 0.64 : 0.6, flipSymbol(value, dark, { fat: wide || TYPE[value] ? 5 : 0, edge: 9, drop: 7 }));
+  const small = { edge: 14, drop: 6 };
+  const mark = value === 'wild' ? at(18, 21, 0.15, `<g transform="translate(-50 -75)">${fourColors(null, dark)}</g>`)
+    : at(wide ? 20 : 18.5, 21, wide ? 0.165 : value === 'wildcolor' ? 0.2 : 0.18, flipSymbol(value, dark, small));
+  const name = `<path d="M61 5H95V33L88 28.500Q80 27 72 25.500 62 21 61 5z" fill="${paper}"/><g transform="translate(78 17.5) rotate(-6) scale(.86)">${at(0, -4, 0.075, type('UNO', '#fff', { edge: 26, drop: 6, fat: 8 }))}${at(0, 6, 0.12, type('BOB', HEX.yellow, { edge: 22, drop: 8, fat: 8 }))}</g>`;
+  return frame(fill, dark ? 'nomercy' : 'classic', `${light}${color ? '' : fourColors(chosen, dark, true)}${oval}${big}${name}${mark}<g transform="rotate(180 50 75)">${mark}</g>`);
+}
+
 /** Which deck is on the table. No Mercy cards have black borders. */
 let look = 'classic';
 export const setLook = (mode) => (look = mode);
@@ -137,6 +189,7 @@ const frame = (fill, mode, body) => {
 };
 
 export function cardSvg(card, chosen, mode = look) {
+  if (card.dark || mode === 'flip') return flipCard(card, chosen);
   const mark = corner(card.value);
   // A black card in a black border needs a thin line to show its edge.
   const edge = !card.color && mode === 'nomercy' ? '<rect x="5.5" y="5.5" width="89" height="139" rx="6" fill="none" stroke="#fff" stroke-width="1"/>' : '';
@@ -144,6 +197,10 @@ export function cardSvg(card, chosen, mode = look) {
 }
 
 export function backSvg(mode = look) {
+  if (mode === 'flip') {
+    // Flip cards have no back. This one stands for the whole deck: half light, half dark.
+    return frame(HEX.red, 'nomercy', `<path d="M94.5 24V138.500Q94.500 144.500 88.500 144.500H12z" fill="${HEX.purple}"/><path d="M96 21L10 147" stroke="${INK}" stroke-width="4"/>${at(50, 62, 0.62, flipMark('#fff', { edge: 11, drop: 7 }))}<g transform="translate(50 118) rotate(-8)">${at(0, -9, 0.11, type('UNO', '#fff', { edge: 22, drop: 8, fat: 6 }))}${at(0, 8, 0.19, type('BOB', HEX.yellow, { edge: 16, drop: 10, fat: 8 }))}</g>`);
+  }
   const name = `<g transform="translate(50 75) rotate(-24)">${at(-1, -20, 0.15, type('UNO', '#fff', { edge: 22, drop: 10, fat: 6 }))}${at(0, 5, 0.27, type('BOB', HEX.yellow, { edge: 16, drop: 11, fat: 8 }))}</g>`;
   if (mode !== 'nomercy') return frame(INK, mode, OVAL(HEX.red) + name);
   // An angry face looks out from the No Mercy back.
