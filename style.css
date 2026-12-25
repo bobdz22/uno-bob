@@ -162,7 +162,7 @@ input:not([type=range]) { display: block; width: 100%; max-width: 270px; padding
 @keyframes beckon { to { transform: translateY(-9px) rotate(-3deg); } }
 #pile { left: calc(var(--cw) * 1.95); }
 #pile i { position: absolute; inset: 0; transform: rotate(var(--r)) translate(var(--dx), var(--dy)); }
-#pile i.landing { animation: land .01s .27s both; }
+#pile i.landing { animation: land .01s .38s both; }
 @keyframes land { from { opacity: 0; } to { opacity: 1; } }
 #pending { position: absolute; right: -4%; top: -14%; font-size: calc(var(--cw) * .62); font-weight: 900; rotate: 9deg; color: var(--go); -webkit-text-stroke: .2em var(--ink); paint-order: stroke fill; line-height: 1; }
 
@@ -182,7 +182,15 @@ input:not([type=range]) { display: block; width: 100%; max-width: 270px; padding
 .card { position: absolute; left: calc(50% - var(--cw) / 2); bottom: 0; width: var(--cw); height: calc(var(--cw) * 1.5); padding: 0; border: 0; background: none; transform: translate(var(--tx), var(--ty)) rotate(var(--r)); transition: transform .25s cubic-bezier(.3, 1.3, .5, 1), filter .2s; filter: brightness(.5) saturate(.8); }
 .card.can { filter: none; }
 .card.can:is(:hover, :focus-visible) { transform: translate(var(--tx), calc(var(--ty) - 20px)); z-index: 50 !important; }
-.card.fresh { --lift: -14px; transform: translate(var(--tx), calc(var(--ty) - 18px)); }
+.card.fresh.can { transform: translate(var(--tx), var(--ty)) rotate(var(--r)) scale(1.15); }
+/* Play or keep the card you drew */
+#drawn { position: absolute; left: 0; right: 0; top: var(--show-y); translate: 0 -50%; z-index: 3; display: flex; justify-content: center; gap: calc(var(--cw) * 1.75); padding: 14px 0; animation: fade .3s .75s both;
+  background: linear-gradient(90deg, #5a2a9000 12%, #5a2a90c0 32%, #5a2a90c0 38%, #5a2a9000 46%, #5a2a9000 54%, #5a2a90c0 62%, #5a2a90c0 68%, #5a2a9000 88%); }
+#drawn button { width: 118px; padding: 10px 0 7px; border: 3px solid #fff8; border-radius: 9px; font-size: 1.15rem; font-weight: 800; color: #14240a; background: linear-gradient(#8bea4b, #4fbf1c); box-shadow: 0 3px 8px #0006; }
+#drawn #pass { background: linear-gradient(#ffc04d, #f08a1c); color: #2b1500; }
+#drawn button:is(:hover, :focus-visible) { border-color: #ffe95c; box-shadow: 0 0 16px #ffe95c; }
+#drawn:has(#pass[hidden]) { transform: translateX(calc(var(--cw) * -1.4)); background: none; }
+.choosing #status { clip-path: inset(50%); }
 .over .card { filter: none; }
 .card.nope { animation: nope .3s; }
 @keyframes nope { 25% { translate: -7px; } 75% { translate: 7px; } }
@@ -264,10 +272,30 @@ dialog::backdrop { background: #000a; }
 .code-input { max-width: none !important; text-align: center; text-transform: uppercase; font-size: 2.6rem !important; font-weight: 900 !important; letter-spacing: .2em; }
 .code-input::placeholder { color: #cfc6b6; }
 input[type=range] { width: 100%; accent-color: var(--ink); height: 30px; margin: 0; }
-.colors { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.colors button { height: 96px; border: 4px solid var(--ink); border-radius: 16px; font-size: 1.4rem; font-weight: 900; color: #fff; -webkit-text-stroke: .16em var(--ink); paint-order: stroke fill; }
-.colors button:hover { transform: scale(1.04) rotate(-1deg); }
-[data-pick=red] { background: #dd2418; } [data-pick=blue] { background: #0d5fc0; } [data-pick=yellow] { background: #f9cd0a; } [data-pick=green] { background: #36962f; }
+/* The color wheel floats over the pile, without a box around it */
+#color-dialog { position: fixed; margin: 0; translate: -50% -50%; width: max-content; max-width: 94vw; max-height: none; overflow: visible; padding: 0; border: 0; background: none; color: #fff; justify-items: center; gap: 6px; text-align: center; }
+#color-dialog[open] { animation: none; }
+#color-dialog::backdrop { background: #0002; }
+#color-dialog h2 { -webkit-text-stroke: .2em var(--ink); paint-order: stroke fill; }
+#color-dialog:not(.must) h2 { position: absolute; clip-path: inset(50%); }
+#color-dialog p { max-width: 300px; padding: 6px 12px 4px; border-radius: 10px; background: #000a; font-size: .95rem; }
+#color-dialog[open] .disc { animation: wheel-in .4s cubic-bezier(.2, .8, .3, 1.15); }
+#color-cancel .btn { padding: 6px 16px 4px; font-size: .95rem; }
+@keyframes wheel-in { from { transform: rotateX(46deg) rotateZ(-90deg) scale(0); } }
+.wheel { --d: clamp(180px, 34vmin, 290px); width: var(--d); height: calc(var(--d) * .8); perspective: 1100px; }
+#fx .wheel { position: absolute; translate: -50% -50%; }
+.disc { position: relative; width: var(--d); height: var(--d); margin-top: calc(var(--d) * -.1); transform-style: preserve-3d; transform: rotateX(46deg) rotateZ(45deg); }
+.slice { position: absolute; width: 50%; height: 50%; padding: 0; border: 0; background: none; transform-style: preserve-3d; border-radius: var(--round); transition: transform .18s; }
+.slice i, .slice b { position: absolute; inset: 1.5px; border-radius: var(--round); background: var(--side); }
+.slice b { background: radial-gradient(circle at 50% 50%, #fff5, #fff0 75%), var(--c); transform: translateZ(30px); box-shadow: inset 0 0 0 2px #fff4; }
+.slice i:nth-child(1) { box-shadow: 0 0 34px 6px var(--c); }
+.slice i { transform: translateZ(var(--z)); }
+button.slice:is(:hover, :focus-visible) { transform: translate3d(calc(var(--ox) * 11%), calc(var(--oy) * 11%), 16px); outline: 0; }
+button.slice:is(:hover, :focus-visible) b { box-shadow: inset 0 0 0 4px #fff; }
+[data-pick=green] { --c: #4bd91f; --side: #258a0b; --round: 100% 0 0 0; --ox: -1; --oy: -1; left: 0; top: 0; }
+[data-pick=yellow] { --c: #ffdf12; --side: #b88a00; --round: 0 100% 0 0; --ox: 1; --oy: -1; left: 50%; top: 0; }
+[data-pick=red] { --c: #f5381b; --side: #96150a; --round: 0 0 100% 0; --ox: 1; --oy: 1; left: 50%; top: 50%; }
+[data-pick=blue] { --c: #2fb4ff; --side: #0f62ad; --round: 0 0 0 100%; --ox: -1; --oy: 1; left: 0; top: 50%; }
 #targets { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
 #targets button { display: grid; justify-items: center; gap: 4px; padding: 10px 4px 7px; border: 3px solid var(--ink); border-radius: 14px; background: #fff; line-height: 1.15; overflow-wrap: anywhere; }
 #targets button:hover { background: var(--go); }
@@ -312,6 +340,8 @@ input[type=range] { width: 100%; accent-color: var(--ink); height: 30px; margin:
   #actions { right: 12px; bottom: calc(var(--hand) + 30px); }
   #uno { width: 98px; height: 70px; font-size: 1.5rem; }
   #status { bottom: calc(var(--hand) + 108px); font-size: 1rem; }
+  #drawn button { width: 92px; }
+  .choosing #actions { bottom: calc(var(--hand) + 150px); }
 }
 /* Phones held sideways */
 @media (max-height: 520px) and (orientation: landscape) {

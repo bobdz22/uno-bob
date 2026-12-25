@@ -1,7 +1,7 @@
 // The 3D table. The page's normal elements decide where things go on screen,
 // and this file puts real 3D objects in those places, so clicks and layout keep working.
 import * as THREE from './three.min.js';
-import { cardSvg, backSvg, ringSvg } from './art.js';
+import { cardSvg, backSvg, ringSvg, PACE, WHEEL_TIME, drawGap } from './art.js';
 
 const { PI, sin, cos, min, max, abs, random } = Math;
 const TABLE = 0; // layers: floor and glows, things standing on it, the cards in your hand
@@ -185,12 +185,28 @@ export function createTable({ canvas, find, moved, calm }) {
   scene.add(spinner);
 
   const turnGlow = glow('#ffd24a', 0);
-  const deckGlow = glow('#ffffff', 0);
+  const deckGlow = glow('#4dff3a', 0);
+  const flash = glow('#ffffff', 0); // the table lights up when the color changes
   const pileShade = glow('#000000', 0.42, false);
   const deckShade = glow('#000000', 0.42, false);
   const wave = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 64).rotateX(-PI / 2), new THREE.MeshBasicMaterial({ color: '#fff', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
   wave.position.y = 0.012;
   scene.add(wave);
+
+  // The green arrow over the deck when you may draw
+  const pointer = new THREE.Group();
+  const gem = new THREE.MeshStandardMaterial({ color: '#3fe524', emissive: '#1f9c0c', roughness: 0.35, flatShading: true });
+  const cut = new THREE.BufferGeometry();
+  const rim = [[0.38, 0], [0, 0.38], [-0.38, 0], [0, -0.38]].map(([x, z]) => [x, 0.62, z]);
+  cut.setAttribute('position', new THREE.Float32BufferAttribute(rim.flatMap((a, i) => {
+    const b = rim[(i + 1) % 4];
+    return [...a, ...b, 0, 0, 0, ...b, ...a, 0, 0.84, 0];
+  }), 3));
+  cut.computeVertexNormals();
+  pointer.add(new THREE.Mesh(cut, gem));
+  pointer.traverse((o) => o.layers.set(PROPS));
+  pointer.userData.size = 0;
+  props.add(pointer);
 
   // Shards of light drifting over the table
   const SHARDS = 64;
@@ -221,6 +237,7 @@ export function createTable({ canvas, find, moved, calm }) {
           c.drawImage(a, 0, 0);
           c.drawImage(b, 320, 0);
           texture.needsUpdate = true;
+          materials.get(key).userData.ready = true;
         });
       });
       map.anisotropy = min(8, renderer.capabilities.getMaxAnisotropy());
@@ -256,6 +273,8 @@ export function createTable({ canvas, find, moved, calm }) {
   const now = () => performance.now();
 
   function go(mesh, to, { time = 260, delay = 0, arc = 0, ease = easeOut, spin = 0, done } = {}) {
+    if (time > 300) time *= PACE; // moves in the game are unhurried, answers to the mouse stay quick
+    delay *= PACE;
     if (calm()) arc = spin = 0; // cards still slide, without tumbling
     const from = { p: mesh.position.clone(), q: mesh.quaternion.clone(), s: mesh.scale.x };
     tweens.set(mesh, { from, to, start: now() + delay, time: max(1, time), arc, ease, spin, done });
@@ -404,7 +423,7 @@ export function createTable({ canvas, find, moved, calm }) {
   const deckTop = () => ({ p: vec(0, 0.03 + deck.cards.length * SHEET, 0), q: turn(PI / 2, PI + 0.12, 0), s: 1 });
 
   function handSlot(slot) {
-    const lift = slot.id === hovered && slot.can ? 26 : slot.fresh ? 18 : 0;
+    const lift = slot.id === hovered && slot.can ? 26 : 0;
     const depth = HAND_DEPTH - slot.order * 0.02 - (lift ? 0.35 : 0);
     const unit = pixels(1, depth);
     return {
@@ -449,7 +468,21 @@ export function createTable({ canvas, find, moved, calm }) {
     shake = max(shake, power * 0.035);
     wave.userData.start = now();
     wave.userData.size = pile.size * (2 + power * 0.7);
+    wave.material.color.set('#fff');
     uniforms.pulse.value = min(2, power * 0.25);
+  }
+
+  let shown = 'red'; // the color the table has now
+  let reveal = null; // a color somebody picked, shown when the wheel is done
+  function showColor() {
+    shown = reveal.color;
+    reveal = null;
+    const top = game.pile.at(-1);
+    if (pile.cards.at(-1)?.id === top.id) pile.cards.at(-1).mesh.material = material(top, shown);
+    boom(3);
+    wave.material.color.set(PALETTE[shown][0]);
+    flash.material.color.set(PALETTE[shown][0]);
+    flash.material.opacity = 1;
   }
 
   // ---------- following the game ----------
@@ -527,8 +560,20 @@ export function createTable({ canvas, find, moved, calm }) {
     layout();
     scene.updateMatrixWorld(true);
 
+    // Someone picked a color: everyone sees the wheel first, except the player who just used it.
+    const picked = fresh || next.winner !== null ? null
+      : events.filter((e) => e.type === 'roulette' || (e.type === 'play' && e.card.color === null && e.card.value !== 'roulette')).at(-1);
+    if (picked) {
+      const mine = picked.seat === me;
+      // Its picture is prepared now, so the card doesn't turn blank when the color shows.
+      reveal = { color: next.color, face: material(next.pile.at(-1), next.color), at: now() + PACE * (mine ? 330 : (picked.type === 'play' ? 280 : 0) + WHEEL_TIME) };
+    } else if (reveal?.color !== next.color) {
+      shown = next.color;
+      reveal = null;
+    }
+
     let at = 0;
-    const arriving = {}; // seat -> when its new cards leave the deck
+    const arriving = {}; // seat -> when its new cards leave the deck, and how fast they follow each other
     let handOrigins = []; // cards passed to you by a 7 or 0
     const dealt = events.some((e) => e.type === 'deal');
 
@@ -542,8 +587,10 @@ export function createTable({ canvas, find, moved, calm }) {
           (seats.get(e.seat)?.group ?? pile.group).add(mesh);
         }
         const power = DRAW_POWER[e.card.value] ?? 0;
-        toPile(mesh, e.card, e.color, { done: () => boom(power || 0.6) });
-        at = 430;
+        const waiting = mesh.userData.offered; // it already lies on the pile
+        toPile(mesh, e.card, e === picked ? null : e.color, { done: () => boom(power || 0.6), ...(waiting && { time: 200, arc: 0, spin: 0 }) });
+        at = waiting ? 200 : 430;
+        if (e === picked) at += e.seat === me ? 250 : WHEEL_TIME;
       } else if (e.type === 'discard') {
         const seat = seats.get(e.seat);
         for (let i = 0; seat && i < e.count && seat.cards.length; i++) sweepUnder(seat.cards.pop(), 60 + i * 60);
@@ -551,8 +598,10 @@ export function createTable({ canvas, find, moved, calm }) {
         handOrigins = passHands(e, me);
         at += 300;
       } else if (['draw', 'penalty', 'caught', 'roulette'].includes(e.type)) {
-        arriving[e.seat] = at;
-        at += min(e.count ?? e.cards.length, 8) * 90;
+        const count = e.count ?? e.cards.length;
+        if (e === picked && e.seat !== me) at += WHEEL_TIME;
+        arriving[e.seat] = { at, gap: drawGap(count) };
+        at += count * drawGap(count);
       } else if (e.type === 'out') {
         const cards = e.seat === me ? [...mine.values()] : seats.get(e.seat).cards.splice(0);
         if (e.seat === me) mine.clear();
@@ -575,7 +624,7 @@ export function createTable({ canvas, find, moved, calm }) {
         }
         const slot = seatSlot(c, want);
         if (fresh && !dealt) place(mesh, slot);
-        else if (isNew) go(mesh, slot, { time: 430, delay: dealt ? 700 + c * 110 + order * 35 : (arriving[i] ?? at) + (c - had) * 90, arc: 1.1, ease: easeBoth });
+        else if (isNew) go(mesh, slot, { time: 430, delay: dealt ? 700 + c * 110 + order * 35 : (arriving[i]?.at ?? at) + (c - had) * (arriving[i]?.gap ?? 90), arc: 1.3, ease: easeBoth });
         else if (mesh.userData.travelling) finishTrip(mesh, slot, at);
         else settle(mesh, slot, 240);
       }
@@ -588,6 +637,7 @@ export function createTable({ canvas, find, moved, calm }) {
       mine.delete(id);
       sweepUnder(mesh, 60);
     }
+    const drew = events.filter((e) => e.type === 'draw' && e.seat === me).at(-1);
     let count = 0;
     for (const slot of newSlots) {
       let mesh = mine.get(slot.id);
@@ -598,15 +648,17 @@ export function createTable({ canvas, find, moved, calm }) {
         mesh.material = material(slot.card);
         moveTo(mesh, hand);
         mine.set(slot.id, mesh);
-        const delay = dealt ? 700 + count * 110 : origin ? at - 250 + count * 25 : (arriving[me] ?? 0) + count * 90;
+        const delay = dealt ? 700 + count * 110 : origin ? at - 250 + count * 25 : (arriving[me]?.at ?? 0) + (slot.held ? drew?.count - 1 || 0 : count) * (arriving[me]?.gap ?? 90);
         styleHandCard(mesh, slot);
         if (fresh && !dealt) place(mesh, handSlot(slot));
-        else go(mesh, handSlot(slot), { time: 520, delay, ease: easeBoth, arc: 0.5 });
-        count++;
-      } else {
+        else if (drew?.count === 1 && !slot.held) present(mesh, slot, delay);
+        else go(mesh, handSlot(slot), { time: slot.held ? 620 : 520, delay, ease: easeBoth, arc: 0.5 });
+        if (!slot.held) count++;
+      } else if (!mesh.userData.offered) {
         styleHandCard(mesh, slot);
-        settle(mesh, handSlot(slot), 200);
+        if (!mesh.userData.showing) settle(mesh, handSlot(slot), mesh.userData.held && !slot.held ? 380 : 200);
       }
+      mesh.userData.held = slot.held;
     }
     handOrigins.forEach(drop);
 
@@ -621,7 +673,20 @@ export function createTable({ canvas, find, moved, calm }) {
         pile.cards.push({ id: card.id, mesh });
       });
     }
-    pile.cards.at(-1).mesh.material = material(top, next.color);
+    pile.cards.at(-1).mesh.material = material(top, reveal ? null : next.color);
+  }
+
+  /** A card you drew turns over in front of you, waits a moment, and joins your hand. */
+  function present(mesh, slot, delay) {
+    mesh.userData.showing = true;
+    go(mesh, handSlot({ ...slot, ...find.show(), angle: 6, order: 60 }), {
+      time: 600, delay, ease: easeBoth, arc: 0.5,
+      done: () => {
+        mesh.userData.showing = false;
+        const home = slots.find((s) => s.id === slot.id);
+        if (home) go(mesh, handSlot(home), { time: 380, delay: 420, ease: easeBoth });
+      },
+    });
   }
 
   function place(mesh, slot) {
@@ -722,7 +787,11 @@ export function createTable({ canvas, find, moved, calm }) {
     const ease = 1 - 0.002 ** dt;
     const quiet = calm();
 
-    const colors = PALETTE[game.color];
+    if (reveal && t >= reveal.at && (reveal.face.userData.ready || t > reveal.at + 2000)) showColor();
+    flash.material.opacity *= 0.1 ** dt;
+    flash.position.copy(pile.group.position).setY(0.01);
+    flash.scale.setScalar(pile.size * 15);
+    const colors = PALETTE[shown];
     ['hot', 'mid', 'dark'].forEach((k, i) => uniforms[k].value.lerp(paint.set(colors[i]), ease));
     uniforms.burst.value += ((look === 'nomercy' ? 1 : 0) - uniforms.burst.value) * ease;
     uniforms.pulse.value *= 1 - ease * 0.6;
@@ -748,9 +817,18 @@ export function createTable({ canvas, find, moved, calm }) {
     deckGlow.material.opacity += ((hot ? 0.75 + 0.25 * sin(t / 180) : 0) - deckGlow.material.opacity) * ease;
     deck.group.position.y += ((hot && !quiet ? abs(sin(t / 260)) * 0.16 : 0) - deck.group.position.y) * min(1, ease * 3);
 
+    const want = playing && game.canDraw ? (hot ? 1 : 0.72) : 0;
+    pointer.userData.size += (want - pointer.userData.size) * ease * 1.5;
+    pointer.visible = pointer.userData.size > 0.02;
+    pointer.scale.setScalar(max(0.001, pointer.userData.size * deck.size * 1.15));
+    pointer.position.copy(deck.group.position);
+    pointer.position.y += deck.size * (0.95 + (quiet ? 0 : 0.16 * sin(t / 210)));
+    if (!quiet) pointer.rotation.y = t / 700;
+
     for (const mesh of mine.values()) {
       const c = mesh.material.color;
-      c.setScalar(c.r + (mesh.userData.shade - c.r) * min(1, ease * 1.6));
+      const lit = mesh.userData.showing || tweens.get(mesh)?.time > 400 ? 1 : mesh.userData.shade; // bright until it is in your hand
+      c.setScalar(c.r + (lit - c.r) * min(1, ease * 1.6));
       mesh.userData.ring.material.opacity = 0.72 + 0.28 * sin(t / 240);
     }
 
@@ -815,7 +893,31 @@ export function createTable({ canvas, find, moved, calm }) {
       hovered = id;
       for (const slot of slots) {
         const mesh = mine.get(slot.id);
-        if (mesh && changed.includes(slot.id) && !(tweens.get(mesh)?.time > 400)) go(mesh, handSlot(slot), { time: 170 });
+        if (mesh && changed.includes(slot.id) && !mesh.userData.offered && !mesh.userData.showing && !(tweens.get(mesh)?.time > 400)) go(mesh, handSlot(slot), { time: 170 });
+      }
+    },
+    /** Lay a card on the pile while you still choose its color or target. */
+    offer(id) {
+      const mesh = mine.get(id);
+      const slot = slots.find((s) => s.id === id);
+      if (!mesh || !slot) return;
+      moveTo(mesh, pile.group);
+      Object.assign(mesh.userData, { offered: true, showing: false, shade: 1 });
+      mesh.userData.ring.visible = false;
+      if (slot.card.color === null) for (const color in PALETTE) material(slot.card, color); // have their pictures ready
+      const to = pileSlot(slot.card, pile.cards.length + 1);
+      to.p.y += 0.12;
+      go(mesh, to, { time: 420, arc: 1, ease: easeBoth, spin: PI * 2 });
+    },
+    /** You changed your mind, or the move was refused. */
+    takeBack() {
+      for (const [id, mesh] of mine) {
+        const slot = slots.find((s) => s.id === id);
+        if (!mesh.userData.offered || !slot) continue;
+        mesh.userData.offered = false;
+        moveTo(mesh, hand);
+        styleHandCard(mesh, slot);
+        go(mesh, handSlot(slot), { time: 380, ease: easeBoth });
       }
     },
     refuse(id) {

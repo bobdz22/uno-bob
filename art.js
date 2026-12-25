@@ -1,5 +1,12 @@
 // All artwork is drawn here as SVG: printed-looking cards, and wobbly pen strokes for faces and icons.
 const INK = '#141210';
+/** How long moves take on screen. Higher is slower. */
+export const PACE = 1.4;
+/** How long the color wheel shows before the table changes color, in the same unhurried units. */
+export const WHEEL_TIME = 900;
+/** Time between two cards leaving the deck. */
+export const drawGap = (count) => Math.min(150, 1000 / count);
+
 export const HEX = { red: '#dd2418', yellow: '#f9cd0a', green: '#36962f', blue: '#0d5fc0' };
 export const NAMES = {
   skip: 'skip', reverse: 'reverse', draw2: 'plus 2', wild: 'Wild', wild4: 'Wild plus 4',

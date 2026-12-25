@@ -1,4 +1,4 @@
-import { cardSvg, backSvg, cardLabel, avatarSvg, randomAvatar, iconSvg, ringSvg, setLook, HEX } from './art.js';
+import { cardSvg, backSvg, cardLabel, avatarSvg, randomAvatar, iconSvg, ringSvg, setLook, HEX, PACE, WHEEL_TIME, drawGap } from './art.js';
 import { sound, getVolume, setVolume } from './sound.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -44,6 +44,7 @@ let info = {};
 let table = null; // stays null when 3D is off or not supported, and the flat table is used
 let loading3d = false;
 let handSlots = [];
+let showSpot = { x: 0, y: 0, w: 0 }; // where a card you drew is shown
 
 // Fetch the 3D files right away, so they are ready by the time a game starts, even on a slow connection.
 if (localStorage.getItem('wonky:3d') !== 'off') {
@@ -59,7 +60,7 @@ async function start3d() {
       canvas: $('#stage'),
       moved: () => refit(),
       calm: () => calm.matches,
-      find: { pile: () => $('#pile'), deck: () => $('#deck'), seat: (i) => $(`.seat[data-seat="${i}"]`), fan: (i) => $(`.seat[data-seat="${i}"] .fan`) },
+      find: { pile: () => $('#pile'), deck: () => $('#deck'), seat: (i) => $(`.seat[data-seat="${i}"]`), fan: (i) => $(`.seat[data-seat="${i}"] .fan`), show: () => showSpot },
     });
     document.body.classList.add('three');
     if (state?.game) {
@@ -149,6 +150,7 @@ const receive = {
   error(m) {
     if (m.about === 'join' && state) return goHome('That room has closed.'); // the server restarted
     if (m.about === 'join') showMenu();
+    if (m.about === 'play') table?.takeBack();
     toast(m.message);
   },
   left: () => goHome(),
@@ -392,6 +394,10 @@ function renderGame(before) {
   if (myTurn && !wasMine) sound('turn');
   if (!myTurn) for (const d of ['color', 'target']) if (!jumping) $(`#${d}-dialog`).close();
 
+  // A card you drew and can play waits between Play and Keep
+  const choosing = g.drawn !== null && myTurn && !over;
+  $('#game').classList.toggle('choosing', choosing);
+  $('#drawn').hidden = !choosing;
   $('#pass').hidden = !g.canPass;
   $('#uno').hidden = !g.canUno;
   renderHand();
@@ -408,19 +414,24 @@ function renderHand() {
     : g.players[g.seat].out && g.winner === null ? `You hit ${g.limit} cards, so you're out. No mercy! You can still chat and watch.` : '';
   if (note) box.insertAdjacentHTML('beforeend', `<p class="watching">${note}</p>`);
 
-  const cards = [...g.hand].sort((a, b) => ORDER[a.color] - ORDER[b.color] || a.value.localeCompare(b.value) || a.id - b.id);
+  const cards = [...g.hand].sort((a, b) => (a.id === g.drawn) - (b.id === g.drawn) || ORDER[a.color] - ORDER[b.color] || a.value.localeCompare(b.value) || a.id - b.id);
+  const held = cards.length && cards.at(-1).id === g.drawn ? 1 : 0; // shown in front of you, not in the fan
+  const inFan = cards.length - held;
   const ids = new Set(cards.map((c) => c.id));
   for (const el of $$('.card', box)) if (!ids.has(Number(el.dataset.id))) el.remove();
 
   const cw = parseFloat(getComputedStyle($('#deck')).width);
   const width = box.clientWidth;
   const perRow = Math.max(1, Math.floor((width - cw) / Math.max(24, cw * 0.34)) + 1);
-  const rows = Math.min(3, Math.ceil(cards.length / perRow)) || 1;
-  const inRow = Math.ceil(cards.length / rows);
+  const rows = Math.min(3, Math.ceil(inFan / perRow)) || 1;
+  const inRow = Math.ceil(inFan / rows) || 1;
   const rise = cw * 0.62;
   $('#game').style.setProperty('--hand', `${cw * 1.5 + (rows - 1) * rise}px`);
   const frame = box.getBoundingClientRect();
   handSlots = [];
+  const rest = frame.bottom - cw * 0.75;
+  showSpot = { x: frame.left + width / 2, y: rest - cw * (innerWidth < innerHeight ? 2 : 1.75) - (rows - 1) * rise, w: cw * 1.15 };
+  $('#game').style.setProperty('--show-y', `${showSpot.y}px`);
 
   cards.forEach((c, i) => {
     let el = $(`.card[data-id="${c.id}"]`, box);
@@ -432,8 +443,20 @@ function renderHand() {
       el.setAttribute('aria-label', cardLabel(c));
     }
     if (box.children[i] !== el) box.insertBefore(el, box.children[i] ?? null); // keeps Tab order left to right
+    const can = g.playable.includes(c.id);
+    el.classList.toggle('can', can);
+    el.classList.toggle('fresh', c.id === g.drawn);
+    el.setAttribute('aria-disabled', !can);
+    el.style.zIndex = i + 1;
+    if (i >= inFan) {
+      el.style.setProperty('--tx', '0px');
+      el.style.setProperty('--ty', `${showSpot.y - rest}px`);
+      el.style.setProperty('--r', '6deg');
+      handSlots.push({ id: c.id, card: c, order: 60, can, held: true, angle: 6, ...showSpot });
+      return;
+    }
     const row = Math.floor(i / inRow);
-    const count = Math.min(inRow, cards.length - row * inRow);
+    const count = Math.min(inRow, inFan - row * inRow);
     const col = i - row * inRow;
     const step = count > 1 ? Math.min(cw * 0.88, (width - cw) / (count - 1)) : 0;
     const off = col - (count - 1) / 2;
@@ -441,16 +464,11 @@ function renderHand() {
     el.style.setProperty('--tx', `${off * step}px`);
     el.style.setProperty('--ty', `${-(rows - 1 - row) * rise + off * off * bend * 0.55}px`);
     el.style.setProperty('--r', `${off * bend}deg`);
-    el.style.zIndex = i + 1;
-    const can = g.playable.includes(c.id);
     handSlots.push({
-      id: c.id, card: c, order: i, can, fresh: c.id === g.drawn, w: cw, angle: off * bend,
+      id: c.id, card: c, order: i, can, held: false, w: cw, angle: off * bend,
       x: frame.left + width / 2 + off * step,
       y: frame.bottom - cw * 0.75 - (rows - 1 - row) * rise + off * off * bend * 0.55,
     });
-    el.classList.toggle('can', can);
-    el.classList.toggle('fresh', c.id === g.drawn);
-    el.setAttribute('aria-disabled', !can);
   });
 }
 
@@ -492,6 +510,8 @@ function seatPoints(before) {
 }
 
 function fly(a, b, svg, { delay = 0, flip = false, time = 270 } = {}) {
+  delay *= PACE;
+  time *= PACE;
   if (table || document.hidden) return;
   const el = document.createElement('div');
   el.className = 'flying';
@@ -507,6 +527,8 @@ function fly(a, b, svg, { delay = 0, flip = false, time = 270 } = {}) {
 }
 
 function shout(target, text, { delay = 0, color = '#fff', size = 2.1, hold = 1000 } = {}) {
+  delay *= PACE;
+  hold *= PACE;
   if (!target) return;
   const p = target.x === undefined ? middle(target) : target;
   const el = document.createElement('div');
@@ -526,6 +548,50 @@ function shout(target, text, { delay = 0, color = '#fff', size = 2.1, hold = 100
     ],
     { duration: hold + 300, delay, fill: 'both' },
   ).finished.finally(() => el.remove());
+}
+
+// The color wheel: four thick slices, tilted like the table. Order: top, right, bottom, left.
+const wheelHtml = (tag) => `<div class="disc">${['green', 'yellow', 'red', 'blue']
+  .map((c) => `<${tag} class="slice" data-pick="${c}" ${tag === 'button' ? `aria-label="${c[0].toUpperCase()}${c.slice(1)}"` : ''}>${Array.from({ length: 15 }, (_, z) => `<i style="--z:${z * 2}px"></i>`).join('')}<b></b></${tag}>`).join('')}</div>`;
+
+/** Put a wheel over the pile, but never outside the screen. */
+function placeWheel(el) {
+  const p = middle($('#pile'));
+  el.style.left = `${p.x}px`;
+  el.style.top = `${Math.max(110, p.y - 46)}px`;
+}
+
+/** Show everyone which color was picked: the slice flies out and the others vanish. */
+function showWheel(color, { delay = 0, spin = false } = {}) {
+  if (document.hidden) return;
+  const el = document.createElement('div');
+  el.className = 'wheel';
+  el.innerHTML = wheelHtml('span');
+  $('#fx').append(el);
+  placeWheel(el);
+  delay *= PACE;
+  const open = spin ? WHEEL_TIME * PACE * 0.45 : 0;
+  const choose = delay + (spin ? WHEEL_TIME * PACE * 0.78 : 0);
+  const rest = 'rotateX(46deg) rotateZ(45deg)';
+  if (spin) {
+    $('.disc', el).animate(
+      [{ transform: `rotateX(46deg) rotateZ(${calm.matches ? 45 : -315}deg) scale(0)` }, { transform: `${rest} scale(1)` }],
+      { duration: open, delay, easing: 'cubic-bezier(.2, .8, .3, 1.1)', fill: 'backwards' },
+    );
+    setTimeout(() => sound('reverse'), delay);
+  }
+  let last;
+  for (const slice of $$('.slice', el)) {
+    const x = Number(getComputedStyle(slice).getPropertyValue('--ox'));
+    const y = Number(getComputedStyle(slice).getPropertyValue('--oy'));
+    if (slice.dataset.pick === color) {
+      last = slice.animate(
+        [{ transform: 'none', opacity: 1 }, { transform: `translate3d(${x * 22}%, ${y * 22}%, 40px) scale(1.12)`, opacity: 1, offset: 0.4 }, { transform: `translate3d(${x * 75}%, ${y * 75}%, 90px) scale(1.2)`, opacity: 0 }],
+        { duration: 650, delay: choose, easing: 'ease-in', fill: 'both' },
+      );
+    } else slice.animate([{ transform: 'none' }, { transform: `translate(${-x * 30}%, ${-y * 30}%) scale(0)` }], { duration: 320, delay: choose, easing: 'ease-in', fill: 'both' });
+  }
+  last.finished.finally(() => el.remove());
 }
 
 function floatEmote(target, emote) {
@@ -564,7 +630,7 @@ function playEvents({ events, game }, from) {
   if (!game) return;
   const deck = middle($('#deck'));
   const pile = middle($('#pile'));
-  const later = (ms, fn) => setTimeout(fn, ms);
+  const later = (ms, fn) => setTimeout(fn, ms * PACE);
   let at = 0;
   for (const e of events) {
     const seat = e.seat !== undefined ? seatEl(e.seat) : null;
@@ -574,12 +640,16 @@ function playEvents({ events, game }, from) {
       sound('play');
       if (e.jumped) shout(seat, 'Jump in!', { color: '#ffc629' });
       at = 280;
+      if (e.card.color === null && e.card.value !== 'roulette' && e.seat !== game.seat && game.winner === null) {
+        showWheel(e.color, { delay: at, spin: true });
+        at += WHEEL_TIME;
+      }
     } else if (['draw', 'penalty', 'caught'].includes(e.type)) {
       const target = seat && middle(seat);
       const bad = e.type !== 'draw';
       for (let i = 0; target && i < Math.min(e.count, 8); i++) {
-        fly(deck, target, backSvg(), { delay: at + i * 80 });
-        later(at + i * 80, () => sound('draw'));
+        fly(deck, target, backSvg(), { delay: at + i * drawGap(e.count) });
+        later(at + i * drawGap(e.count), () => sound('draw'));
       }
       if (bad || e.count > 1) shout(seat, `${e.type === 'caught' ? 'Caught! ' : ''}+${e.count}`, { delay: at, color: bad ? '#ff8a7a' : '#fff' });
       if (bad) later(at, () => sound('bad'));
@@ -596,11 +666,17 @@ function playEvents({ events, game }, from) {
     } else if (e.type === 'roulette') {
       // Everyone gets to see what was turned over.
       const shown = e.cards.slice(-10);
+      const gap = drawGap(shown.length);
+      if (e.seat !== game.seat) {
+        showWheel(e.color, { delay: at, spin: true });
+        at += WHEEL_TIME;
+      }
+      const start = at;
       shown.forEach((c, i) => {
-        if (seat) fly(deck, middle(seat), cardSvg(c), { delay: i * 130, time: 420 });
-        later(i * 130, () => sound('draw'));
+        if (seat) fly(deck, middle(seat), cardSvg(c), { delay: start + i * gap, time: 420 });
+        later(start + i * gap, () => sound('draw'));
       });
-      at = shown.length * 130 + 200;
+      at = start + shown.length * gap + 200;
       shout(seat, `${e.color[0].toUpperCase()}${e.color.slice(1)}! +${e.cards.length}`, { delay: at, color: '#ff8a7a' });
       later(at, () => sound('bad'));
     } else if (e.type === 'out') {
@@ -670,15 +746,20 @@ function ask(dialog, attribute) {
 async function pickRoulette() {
   const dialog = $('#color-dialog');
   if (dialog.open) return;
+  placeWheel(dialog);
   const mustPick = (on) => {
     $('#color-title').textContent = on ? 'Color Roulette!' : 'Pick a color';
+    dialog.classList.toggle('must', on);
     $('#color-text').hidden = !on;
     $('#color-cancel').hidden = on;
   };
   mustPick(true);
   const color = await ask(dialog, 'data-pick');
   mustPick(false);
-  if (color) return send({ t: 'color', color });
+  if (color) {
+    showWheel(color);
+    return send({ t: 'color', color });
+  }
   const g = state?.game;
   if (g?.roulette && g.turn === g.seat && g.winner === null) pickRoulette(); // closed with Esc
 }
@@ -699,8 +780,11 @@ async function playCard(id, el) {
     if (card.value === 'roulette') {
       // the next player picks
     } else if (card.color === null && g.hand.length > 1) {
+      table?.offer(id);
+      placeWheel($('#color-dialog'));
       move.color = await ask($('#color-dialog'), 'data-pick');
-      if (!move.color) return;
+      if (!move.color) return table?.takeBack();
+      showWheel(move.color);
     } else if (card.color === null) {
       move.color = 'red'; // last card, the color no longer matters
     }
@@ -709,7 +793,7 @@ async function playCard(id, el) {
         .map((p, i) => (i === g.seat || p.out ? '' : `<button data-target="${i}"><span class="face">${avatarSvg(p.avatar)}</span>${esc(p.name)}<small>${p.count} ${p.count === 1 ? 'card' : 'cards'}</small></button>`))
         .join('');
       const target = await ask($('#target-dialog'), 'data-target');
-      if (target === null) return;
+      if (target === null) return table?.takeBack();
       move.target = Number(target);
     }
   } finally {
@@ -842,6 +926,7 @@ document.addEventListener('click', (e) => {
   else if (hit('#shuffle')) { me.avatar = randomAvatar(); $('#shuffle').innerHTML = avatarSvg(me.avatar); saveProfile(); }
   else if ((b = hit('#hand .card'))) playCard(Number(b.dataset.id), b);
   else if (hit('#deck')) send({ t: 'draw' });
+  else if (hit('#play-drawn')) playCard(state.game.drawn, $('#hand .fresh'));
   else if (hit('#pass')) send({ t: 'pass' });
   else if (hit('#uno')) send({ t: 'uno' });
   else if ((b = hit('[data-catch]'))) send({ t: 'catch', target: Number(b.dataset.catch) });
@@ -918,6 +1003,11 @@ for (const el of $$('[data-chat]')) {
   });
 }
 $('#ring').innerHTML = ringSvg;
+$('#wheel').innerHTML = wheelHtml('button');
+$('#color-dialog').addEventListener('click', (e) => {
+  // Clicking next to the wheel puts the card back
+  if (e.target.id === 'color-dialog' && !e.target.classList.contains('must')) e.target.close();
+});
 $('#volume').value = getVolume();
 $('#name').value = me.name;
 $('#name').placeholder = 'Player';

@@ -311,10 +311,12 @@ export class Room {
       this.turnKey = key;
       clearTimeout(timers.turn);
       // Give people time to see what just happened before a bot answers.
-      const busy = events.some((e) => ['penalty', 'swap', 'rotate', 'deal', 'roulette', 'out'].includes(e.type)) ? 1000 : 0;
+      const big = events.some((e) => ['penalty', 'swap', 'rotate', 'deal', 'roulette', 'out'].includes(e.type));
+      const picked = events.some((e) => e.type === 'play' && e.card.color === null && e.card.value !== 'roulette'); // the color wheel is shown
+      const busy = (big ? 1500 : 0) + (picked ? 1300 : 0) + (events.some((e) => e.type === 'draw') ? 500 : 0);
       // Someone who lost their connection gets a moment to come back before a bot plays for them.
       const away = this.members.get(game.players[game.turn].id)?.bot === false;
-      const botWait = away ? 6000 : 1000 + randomInt(700) + busy;
+      const botWait = away ? 6000 : 1700 + randomInt(900) + busy;
       const wait = auto ? botWait * this.speed : TURN_MS;
       this.deadline = Date.now() + wait;
       timers.turn = setTimeout(() => this.autoTurn(), wait);
@@ -330,7 +332,7 @@ export class Room {
       const jump = () => {
         if (game.turn !== jumper) this.applyMove(jumper, chooseMove(game, jumper));
       };
-      timers.jump = setTimeout(() => this.attempt(jump, game), (500 + randomInt(500)) * this.speed);
+      timers.jump = setTimeout(() => this.attempt(jump, game), (900 + randomInt(600)) * this.speed);
     }
 
     const p = game.players[played.seat];
