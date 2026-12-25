@@ -204,6 +204,8 @@ input:not([type=range]) { display: block; width: 100%; max-width: 270px; padding
 #results .face { width: 44px; height: 44px; }
 #results small { color: var(--mute); display: block; line-height: 1.1; }
 
+[data-host=browser] .needs-server { display: none; }
+
 /* ---------- 3D table: the page keeps the layout and clicks, WebGL draws the cards ---------- */
 #stage { display: none; }
 .three #stage { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }

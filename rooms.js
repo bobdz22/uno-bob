@@ -1,5 +1,4 @@
 // Rooms: who is here, lobby settings, turn timers, bots and what each browser gets sent.
-import { randomBytes, randomInt } from 'node:crypto';
 import { Game, RuleError, DEFAULT_RULES, MODES, CATCH_GRACE_MS, chooseMove } from './game.js';
 
 export const MAX_PLAYERS = 12;
@@ -10,6 +9,10 @@ const CODE_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
 const BOT_NAMES = ['Pickle', 'Waffles', 'Noodle', 'Turnip', 'Biscuit', 'Mango', 'Pretzel', 'Radish', 'Muffin', 'Gizmo', 'Tofu', 'Sprout', 'Bean'];
 export const EMOTES = ['😂', '😭', '😡', '😎', '👀', '🔥', '🤡', '👏'];
 
+// Works in Node and in browsers.
+const randomInt = (n) => Math.floor((crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32) * n);
+const randomId = (bytes) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+export const newCode = () => Array.from({ length: 4 }, () => pick(CODE_LETTERS)).join('');
 const pick = (list) => list[randomInt(list.length)];
 
 export function cleanText(value, max) {
@@ -67,8 +70,8 @@ export class Room {
     }
     if (this.members.size >= MAX_PLAYERS) throw new RuleError('That room is full.');
     const member = {
-      id: randomBytes(6).toString('hex'),
-      token: randomBytes(16).toString('hex'),
+      id: randomId(6),
+      token: randomId(16),
       name: this.uniqueName(client.name),
       avatar: client.avatar,
       bot: false,
@@ -159,7 +162,7 @@ export class Room {
     if (this.members.size >= MAX_PLAYERS) throw new RuleError('The room is full.');
     const used = new Set([...this.members.values()].map((m) => m.name));
     const free = BOT_NAMES.filter((n) => !used.has(n));
-    const id = randomBytes(6).toString('hex');
+    const id = randomId(6);
     this.members.set(id, {
       id,
       name: free.length ? pick(free) : this.uniqueName('Bot'),
@@ -422,16 +425,17 @@ export class Room {
 }
 
 export class Rooms {
-  constructor({ limit = 500, speed = 1 } = {}) {
+  constructor({ limit = 500, speed = 1, nextCode = newCode } = {}) {
     this.map = new Map();
     this.limit = limit;
+    this.nextCode = nextCode;
     this.speed = speed;
   }
 
   create({ isPublic }) {
     if (this.map.size >= this.limit) throw new RuleError('The server is full right now. Try again in a bit.');
     let code;
-    do code = Array.from({ length: 4 }, () => CODE_LETTERS[randomInt(CODE_LETTERS.length)]).join('');
+    do code = this.nextCode();
     while (this.map.has(code));
     const room = new Room({ code, isPublic, speed: this.speed, onEmpty: () => this.map.delete(code) });
     this.map.set(code, room);

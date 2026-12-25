@@ -76,16 +76,19 @@ const sync3d = (events) => table?.update(state.game, events, handSlots);
 
 // ---------- connection ----------
 
+// On GitHub Pages there is no server: the room runs in the host's browser (see pages/peer.js).
+const serverless = document.body.dataset.host === 'browser';
+let PeerLink;
 let ws;
 let retry = 0;
 let queue = [];
 const hello = () => ({ t: 'hello', name: me.name || 'Player', avatar: me.avatar });
 
 function connect() {
-  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws = serverless ? new PeerLink() : new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   ws.onopen = () => {
     retry = 0;
-    $('#offline').hidden = true;
+    if (!serverless) $('#offline').hidden = true; // without a server, opening doesn't mean we reached the host
     ws.send(JSON.stringify(hello()));
     if (session) ws.send(JSON.stringify({ t: 'join', ...session }));
     for (const m of queue.splice(0)) ws.send(JSON.stringify(m));
@@ -101,12 +104,15 @@ function connect() {
 }
 
 function send(msg) {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+  if (serverless && ['create', 'join'].includes(msg.t) && !msg.solo) toast('Connecting...');
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   else if (['create', 'join', 'list'].includes(msg.t)) queue.push(msg);
 }
 
 const receive = {
   joined(m) {
+    $('#offline').hidden = true;
+    if (serverless && $('#toast').matches(':popover-open')) $('#toast').hidePopover();
     session = { code: m.code, token: m.token };
     sessionStorage.setItem('wonky:seat', JSON.stringify(session));
     localStorage.setItem('wonky:last', JSON.stringify(session));
@@ -146,6 +152,7 @@ const receive = {
     toast(m.message);
   },
   left: () => goHome(),
+  closed: () => goHome('The host closed the room.'),
   kicked: () => goHome('The host removed you from the room.'),
   replaced: () => goHome('This room is now open in another tab.'),
 };
@@ -164,6 +171,7 @@ function showMenu() {
 }
 
 function goHome(message) {
+  $('#offline').hidden = true;
   showMenu();
   state = null;
   chat = [];
@@ -214,7 +222,7 @@ function dressTable(mode) {
 const isHost = () => state.members.find((m) => m.id === state.you)?.host;
 
 const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-const inviteBase = () => info.publicUrl ?? (isLocal ? info.lanUrl : null) ?? location.origin;
+const inviteBase = () => info.publicUrl ?? (isLocal ? info.lanUrl : null) ?? (location.origin + location.pathname).replace(/\/(index\.html)?$/, '');
 const inviteLink = () => `${inviteBase()}/?room=${state.code}`;
 
 function renderLobby() {
@@ -224,10 +232,10 @@ function renderLobby() {
   $('#lobby-title').textContent = `${boss?.name ?? 'Your'}'s room`;
   $('#code').textContent = state.code;
   $('#count').textContent = `${members.length} of ${state.max}`;
-  const wifiOnly = /^https?:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|localhost|127\.)/.test(inviteBase());
+  const wifiOnly = !serverless && /^https?:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|localhost|127\.)/.test(inviteBase());
   $('#invite-hint').textContent = wifiOnly
     ? 'This link works on your Wi-Fi only. To play with friends in other places, start the game with "Play Online" instead.'
-    : 'Send the link to your friends. It opens this room straight away.';
+    : `Send the link to your friends. It opens this room straight away.${serverless && host ? ' Keep this page open: the game runs in your browser.' : ''}`;
 
   const present = members.filter((m) => m.connected).length;
   const teams = present / teamSize;
@@ -253,7 +261,7 @@ function renderLobby() {
       .map(([key, [name, text]]) => `<label class="rule"><b>${name}</b><small>${text}</small><input type="checkbox" role="switch" data-key="${key}" data-rule="${key}" ${rules[key] ? 'checked' : ''} ${off}></label>`)
       .join('') +
     (brutal ? '<div class="rule fixed"><b>Always on</b><small>Stacking any draw card of equal or higher value, 7-0, draw to play and force play.</small></div>' : '') +
-    `<label class="rule"><b>Public room</b><small>Anyone can find and join it, not only people with the code.</small><input type="checkbox" role="switch" data-key="public" id="is-public" ${state.isPublic ? 'checked' : ''} ${off}></label>`;
+    `<label class="rule needs-server"><b>Public room</b><small>Anyone can find and join it, not only people with the code.</small><input type="checkbox" role="switch" data-key="public" id="is-public" ${state.isPublic ? 'checked' : ''} ${off}></label>`;
   if (focused) $(`#lobby [data-key="${focused}"]`)?.focus();
 
   const problem =
@@ -813,7 +821,8 @@ document.addEventListener('click', (e) => {
   else if ((b = hit('[data-menu]'))) menu[b.dataset.menu]();
   else if ((b = hit('[data-act=leave]'))) {
     const live = state?.game && state.game.winner === null && state.game.seat >= 0;
-    if (!live || confirm('Leave this game? A bot will play your cards.')) send({ t: 'leave' });
+    const hosting = ws?.audience > 0;
+    if (hosting ? confirm('You are the host. If you leave, the game ends for everyone. Leave?') : !live || confirm('Leave this game? A bot will play your cards.')) send({ t: 'leave' });
   } else if ((b = hit('[data-kick]'))) send({ t: 'kick', id: b.dataset.kick });
   else if (hit('#add-bot')) send({ t: 'addBot' });
   else if ((b = hit('[data-team]'))) send({ t: 'rules', teamSize: Number(b.dataset.team) });
@@ -923,7 +932,11 @@ else if (invited && session?.code !== invited) {
   $('#invited').hidden = false;
   $('#menu').hidden = true;
 }
-fetch('/api/info').then((r) => r.json()).then((i) => {
+if (serverless) {
+  ({ PeerLink } = await import('./peer.js'));
+  addEventListener('beforeunload', (e) => ws.audience > 0 && e.preventDefault());
+  addEventListener('pagehide', () => ws.shutdown());
+} else fetch('/api/info').then((r) => r.json()).then((i) => {
   info = i;
   if (state && !state.game) renderLobby();
 }).catch(() => {});

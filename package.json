@@ -8,6 +8,7 @@
   "scripts": {
     "start": "node server.js",
     "online": "node online.js",
+    "pages": "node pages/build.js",
     "test": "node --test"
   },
   "engines": {

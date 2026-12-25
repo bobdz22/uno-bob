@@ -5,8 +5,8 @@ import { extname, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { RuleError } from './game.js';
-import { Rooms, cleanAvatar, cleanText } from './rooms.js';
+import { Client } from './client.js';
+import { Rooms } from './rooms.js';
 
 const PUBLIC = fileURLToPath(new URL('./public/', import.meta.url));
 const FILES = new Set(['index.html', 'style.css', 'app.js', 'art.js', 'sound.js', 'grandstander.woff2', 'icon.svg',
@@ -29,92 +29,6 @@ export function lanAddress() {
   const real = all.filter((a) => !/virtual|vethernet|vmware|wsl|docker|loopback|vpn|tailscale/i.test(a.name));
   const list = real.length ? real : all;
   return (list.find((a) => a.address.startsWith('192.168.')) ?? list[0])?.address ?? null;
-}
-
-class Client {
-  constructor(ws, rooms) {
-    this.ws = ws;
-    this.rooms = rooms;
-    this.name = 'Player';
-    this.avatar = cleanAvatar();
-    this.room = null;
-    this.member = null;
-    this.alive = true;
-    this.tokens = 30; // simple flood limit: 30 messages, refilled at 15 per second
-    this.refilled = Date.now();
-  }
-
-  send(msg) {
-    if (this.ws.readyState === this.ws.OPEN) this.ws.send(JSON.stringify(msg));
-  }
-
-  leaveQuietly(t) {
-    this.room = this.member = null;
-    this.send({ t });
-  }
-
-  kicked() {
-    this.leaveQuietly('kicked');
-  }
-
-  replaced() {
-    this.leaveQuietly('replaced');
-  }
-
-  allowed() {
-    const now = Date.now();
-    this.tokens = Math.min(30, this.tokens + ((now - this.refilled) / 1000) * 15);
-    this.refilled = now;
-    if (this.tokens < 1) return false;
-    this.tokens--;
-    return true;
-  }
-
-  enter(room, token, onlyIfAway) {
-    this.leave();
-    this.member = room.join(this, token, onlyIfAway);
-    this.room = room;
-    this.send({ t: 'joined', code: room.code, token: this.member.token, chat: room.chat });
-    room.arrived(this.member);
-  }
-
-  leave() {
-    const { room, member } = this;
-    this.room = this.member = null;
-    if (room && member) {
-      member.client = null;
-      room.remove(member);
-    }
-  }
-
-  receive(msg) {
-    switch (msg.t) {
-      case 'hello':
-        this.name = cleanText(msg.name, 14) || 'Player';
-        this.avatar = cleanAvatar(msg.avatar);
-        return;
-      case 'create': {
-        const room = this.rooms.create({ isPublic: msg.isPublic === true });
-        try {
-          if (msg.solo) for (let i = 0; i < 3; i++) room.addBot();
-          this.enter(room);
-        } catch (err) {
-          room.close();
-          throw err;
-        }
-        return;
-      }
-      case 'join':
-        return this.enter(this.rooms.get(msg.code), typeof msg.token === 'string' ? msg.token : null, msg.soft === true);
-      case 'list':
-        return this.send({ t: 'list', rooms: this.rooms.publicList() });
-      case 'leave':
-        this.leave();
-        return this.send({ t: 'left' });
-      default:
-        if (this.room && this.member) this.room.handle(this.member, msg);
-    }
-  }
 }
 
 export function startServer({ port = 3000, speed = 1 } = {}) {
@@ -158,44 +72,22 @@ export function startServer({ port = 3000, speed = 1 } = {}) {
 
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
   wss.on('connection', (ws) => {
-    const client = new Client(ws, rooms);
-    ws.client = client;
-    ws.on('pong', () => (client.alive = true));
+    const client = new Client(rooms, (text) => ws.readyState === ws.OPEN && ws.send(text));
+    ws.alive = true;
+    ws.on('pong', () => (ws.alive = true));
     ws.on('error', () => ws.terminate());
-    ws.on('close', () => {
-      const { room, member } = client;
-      client.room = client.member = null;
-      if (room && member) room.disconnected(member, client);
-    });
-    ws.on('message', (data) => {
-      if (!client.allowed()) return;
-      let msg;
-      try {
-        msg = JSON.parse(data);
-      } catch {
-        return;
-      }
-      if (!msg || typeof msg !== 'object') return;
-      try {
-        client.receive(msg);
-      } catch (err) {
-        if (!(err instanceof RuleError)) {
-          console.error(err);
-          return client.send({ t: 'error', message: 'Something went wrong on the server.' });
-        }
-        client.send({ t: 'error', message: err.message, about: msg.t });
-      }
-    });
+    ws.on('close', () => client.gone());
+    ws.on('message', (data) => client.take(data));
   });
 
   // Drop dead connections, and keep tunnels and hosts from closing quiet ones.
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
-      if (!ws.client.alive) {
+      if (!ws.alive) {
         ws.terminate();
         continue;
       }
-      ws.client.alive = false;
+      ws.alive = false;
       ws.ping();
     }
   }, 20_000);
