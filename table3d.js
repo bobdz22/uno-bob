@@ -498,11 +498,11 @@ export function createTable({ canvas, find, moved, calm }) {
   // At a big table every hand is drawn smaller, so neighbours don't run together.
   const crowded = () => game.players.length > 7;
 
-  /** Standing in front of an opponent, faces towards them. */
-  function seatSlot(i, n) {
+  /** Standing in front of an opponent, faces towards them. A teammate's cards face you. */
+  function seatSlot(i, n, open) {
     const off = i - (n - 1) / 2;
-    const step = crowded() ? 0.24 : game.players.length > 4 ? min(0.3, 1.5 / max(1, n)) : min(0.36, (W < H && game.players.length > 3 ? 1.7 : 2.9) / max(1, n));
-    return { p: vec(off * step, 0.76 - off * off * 0.004, -abs(off) * 0.05 + i * 0.035), q: turn(0.13, 0, -off * 0.035), s: 1 };
+    const step = open ? min(0.42, (W < H && game.players.length > 3 ? 1.9 : 3.4) / max(1, n)) : crowded() ? 0.24 : game.players.length > 4 ? min(0.3, 1.5 / max(1, n)) : min(0.36, (W < H && game.players.length > 3 ? 1.7 : 2.9) / max(1, n));
+    return { p: vec(off * step, 0.76 - off * off * 0.004, (open ? 0 : -abs(off) * 0.05) + i * 0.035), q: open ? turn(0.13, 0, -off * 0.035).multiply(turn(0, PI, 0)) : turn(0.13, 0, -off * 0.035), s: 1 };
   }
 
   const pileSlot = (card, level) => ({
@@ -698,7 +698,7 @@ export function createTable({ canvas, find, moved, calm }) {
     go(mesh, { p: vec(0, 0.02, 0), q: turn(-PI / 2, random() * 3, 0), s: 1 }, { time: 420, delay, arc: 0.9, ease: easeBoth, done: () => drop(mesh) });
   }
 
-  /** Opponents' cards look alike, except in Flip, where the right one has to leave the hand. */
+  /** Opponents' cards look alike, except in Flip or with a teammate. Then the right one has to leave the hand. */
   const takeFrom = (cards, i) => (cards && i < cards.length ? cards.splice(i, 1)[0] : cards?.pop());
 
   function update(next, events, newSlots) {
@@ -757,7 +757,7 @@ export function createTable({ canvas, find, moved, calm }) {
     // 1. What happened
     for (const e of events) {
       if (e.type === 'play') {
-        let mesh = e.seat === me ? mine.get(e.card.id) : takeFrom(seats.get(e.seat)?.cards, look === 'flip' ? e.at : undefined);
+        let mesh = e.seat === me ? mine.get(e.card.id) : takeFrom(seats.get(e.seat)?.cards, e.at);
         if (e.seat === me) mine.delete(e.card.id);
         if (!mesh) {
           mesh = newCard(e.card);
@@ -790,21 +790,23 @@ export function createTable({ canvas, find, moved, calm }) {
     // 2. Make every hand match the real one
     let order = 0;
     for (const [i, seat] of seats) {
-      const want = min(next.players[i].count, crowded() ? 5 : 12);
+      const { open } = next.players[i]; // a teammate: you see every card
+      seat.open = open;
+      const want = min(next.players[i].count, open ? 30 : crowded() ? 5 : 12);
       while (seat.cards.length > want) sweepUnder(seat.cards.pop(), 0);
       const had = seat.cards.length;
       for (let c = 0; c < want; c++) {
         const isNew = c >= had;
         const face = next.players[i].backs?.[c] ?? null;
-        const mesh = isNew ? fromDeck(face) : seat.cards[c];
+        const mesh = isNew ? fromDeck(face, open && look === 'flip' ? oldDeck : undefined) : seat.cards[c];
         const old = mesh.userData.face;
         mesh.userData.face = face;
         if (isNew) {
           moveTo(mesh, seat.group);
           seat.cards.push(mesh);
         }
-        const slot = seatSlot(c, want);
-        if (!isNew && face && nameOf(old) !== nameOf(face)) {
+        const slot = seatSlot(c, want, open);
+        if (!isNew && nameOf(old) !== nameOf(face)) {
           if (over) {
             // Half a turn: the new side was on the inside of their hand.
             go(mesh, slot, { time: 560, delay: over + c * 35, ease: easeBoth, spin: PI, skin: material(old, null, face) });
@@ -907,7 +909,7 @@ export function createTable({ canvas, find, moved, calm }) {
   function passOver(mesh, seat, face, { card, pace }) {
     const k = min(1, pace / 715);
     const extra = !seat.cards.includes(mesh); // long hands don't show every card
-    const home = () => seatSlot(extra ? seat.cards.length - 1 : max(0, seat.cards.indexOf(mesh)), seat.cards.length);
+    const home = () => seatSlot(extra ? seat.cards.length - 1 : max(0, seat.cards.indexOf(mesh)), seat.cards.length, seat.open);
     const done = () => {
       if (extra) return drop(mesh);
       mesh.userData.showing = false;
@@ -915,7 +917,7 @@ export function createTable({ canvas, find, moved, calm }) {
     };
     mesh.userData.showing = true;
     if (card) {
-      mesh.material = material(card, null, face);
+      mesh.material = material(card, null, seat.open ? undefined : face);
       const over = { p: pile.group.position.clone().add(vec(0, 1.9 * pile.size, 0.7 * pile.size)), q: still.quaternion.clone(), s: pile.size * 1.25 };
       route(mesh, [
         { group: props, to: () => lift(mesh, vec(0, 0.7 * deck.size, 0), over, 0.3), time: 130 * k },

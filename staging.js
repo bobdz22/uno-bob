@@ -47,7 +47,8 @@ export function stage(message, before) {
     hand, turn: seat, deck: g.deck + left, deckBack: back,
     players: g.players.map((p, i) => ({
       ...p, count: counts[i], out: before.players[i].out, uno: p.uno && counts[i] === 1, catchable: false,
-      ...(p.backs && { backs: p.backs.slice(0, counts[i]) }),
+      // Someone who gets knocked out has no cards any more, so keep showing the ones from before.
+      ...(p.backs && { backs: ((p.out && before.players[i].backs) || p.backs).slice(0, counts[i]) }),
     })),
     ...changes,
   });
@@ -65,6 +66,7 @@ export function stage(message, before) {
     const count = e.count ?? e.cards.length;
     const mine = e.seat === me;
     const name = mine ? 'You' : g.players[e.seat].name;
+    const { open } = g.players[e.seat];
     const heavy = e.type !== 'draw';
     let lead = 0;
     if (queue.some((q) => q.type === 'play')) lead += 430 * PACE;
@@ -89,13 +91,14 @@ export function stage(message, before) {
     const full = e.pace ?? 1000;
     const pace = mine ? full : e.watch ?? full;
     for (let nth = 1; nth <= count; nth++) {
-      const card = mine ? news.shift() : e.cards?.[nth - 1] ?? null;
+      // A teammate's cards are open, so you see what they draw.
+      const card = mine ? news.shift() : e.cards?.[nth - 1] ?? (open ? g.players[e.seat].backs[counts[e.seat]] : null) ?? null;
       if (mine && !card) return whole;
       const last = nth === count;
       if (mine) hand = [...hand, card];
       counts[e.seat]++;
       left--;
-      back = left ? (mine ? null : g.players[e.seat].backs?.[counts[e.seat]] ?? null) : g.deckBack;
+      back = left ? (mine || open ? null : g.players[e.seat].backs?.[counts[e.seat]] ?? null) : g.deckBack;
       // A card you can play stays in front of you, between Play and Keep.
       const held = mine && last && g.drawn === card.id;
       const note = e.type === 'roulette' ? `Looking for ${e.color}...` : heavy ? `${mine ? 'Card' : `${name}: card`} ${nth} of ${count}` : `${name} ${mine ? 'draw' : 'draws'}${nth > 1 ? ' again' : ''}...`;

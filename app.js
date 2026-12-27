@@ -297,14 +297,24 @@ function renderLobby() {
 
   const present = members.filter((m) => m.connected).length;
   const teams = present / teamSize;
-  $('#people').innerHTML =
-    members
-      .map((m) => {
+  const inTeams = teamSize > 1;
+  const myTeam = members.find((m) => m.id === state.you)?.team;
+  const person = (m) => {
         const note = [m.id === state.you && 'You', m.host && 'Host', m.bot && 'Bot', !m.connected && 'Away', m.wins && `${m.wins} ${m.wins === 1 ? 'win' : 'wins'}`].filter(Boolean).join(', ');
         const kick = host && m.id !== state.you ? `<button class="kick" data-kick="${m.id}" aria-label="Remove ${esc(m.name)}">&times;</button>` : '';
-        return `<li class="${m.connected ? '' : 'away'}"><div class="face">${avatarSvg(m.avatar)}</div>${esc(m.name)}<small>${note}</small>${kick}</li>`;
-      })
-      .join('') + (host && members.length < state.max ? '<li><button class="add-bot" id="add-bot" aria-label="Add a bot">+</button><small>Add a bot</small></li>' : '');
+        const swap = inTeams && m.team !== null && m.team !== myTeam ? `<button class="swap" data-swap="${m.id}" aria-label="Swap places with ${esc(m.name)}">Swap places</button>` : '';
+        return `<li class="${m.connected ? '' : 'away'}"><div class="face">${avatarSvg(m.avatar)}</div>${esc(m.name)}<small>${note}</small>${swap}${kick}</li>`;
+  };
+  const teamBox = (_, t) => {
+    const inside = members.filter((m) => m.team === t);
+    const free = Array.from({ length: Math.max(0, teamSize - inside.length) }, () =>
+      t === myTeam ? '<li class="free"><i></i><small>Free place</small></li>' : `<li class="free"><button data-join-team="${t}">Join</button><small>Free place</small></li>`);
+    return `<li class="team-box ${t === myTeam ? 'mine' : ''}"><h3>Team ${'ABCDEF'[t]}${t === myTeam ? '<small>Your team</small>' : ''}</h3><ul>${inside.map(person).join('')}${free.join('')}</ul></li>`;
+  };
+  $('#people').className = inTeams ? 'in-teams' : '';
+  $('#people').innerHTML =
+    (inTeams ? Array.from({ length: Math.max(2, Math.ceil(teams)) }, teamBox).join('') + members.filter((m) => m.team === null).map(person).join('') : members.map(person).join('')) +
+    (host && members.length < state.max ? '<li><button class="add-bot" id="add-bot" aria-label="Add a bot">+</button><small>Add a bot</small></li>' : '');
 
   const off = host ? '' : 'disabled';
   const focused = document.activeElement?.dataset?.key;
@@ -391,15 +401,15 @@ function renderGame(before) {
       const fx = 50 + (crowd ? 31 : 35.5) * Math.cos(angle);
       const plateY = crowd ? 57 - 49 * sin : 31 - 22.5 * sin;
       const fanY = crowd ? 65 - 36 * sin : 59 - 31 * sin;
-      const shown = Math.min(p.count, 9);
+      const shown = Math.min(p.count, p.open ? 14 : 9);
       const fan = Array.from({ length: shown }, (_, c) => {
         const off = c - (shown - 1) / 2;
         return `<i style="--r:${off * 5}deg;--dy:${off * off * 0.9}px">${p.backs?.[c] ? cardSvg(p.backs[c]) : backSvg()}</i>`;
       }).join('');
-      return `<div class="seat ${g.turn === i && !over ? 'turn' : ''} ${awayIds.has(p.id) ? 'away' : ''} ${p.out ? 'out' : ''}" data-seat="${i}" style="--x:${x}%;--y:${y}%;--px:${px}%;--py:${plateY}%;--fs:${(1 - 0.24 * sin).toFixed(2)};--fx:${(fx - px).toFixed(2)}vw;--fy:${(fanY - plateY).toFixed(2)}dvh">
+      return `<div class="seat ${g.turn === i && !over ? 'turn' : ''} ${awayIds.has(p.id) ? 'away' : ''} ${p.out ? 'out' : ''} ${p.open ? 'mate' : ''}" data-seat="${i}" style="--x:${x}%;--y:${y}%;--px:${px}%;--py:${plateY}%;--fs:${(1 - 0.24 * sin).toFixed(2)};--fx:${(fx - px).toFixed(2)}vw;--fy:${(fanY - plateY).toFixed(2)}dvh">
         <div class="who"><div class="plate">${teamName(p)}${esc(p.name)}${timerBar(i)}</div>
         <div class="face">${avatarSvg(p.avatar)}${p.uno ? '<span class="tag">UNO</span>' : ''}${p.out ? '<span class="tag">OUT</span>' : ''}${p.catchable && seat >= 0 ? `<button class="catch" data-catch="${i}">Catch!</button>` : ''}</div>
-        ${countBox(p)}</div><div class="fan">${fan}</div></div>`;
+        ${countBox(p)}${p.open && !p.out ? `<button class="peek" data-mates aria-expanded="${matesOpen}" aria-label="See ${esc(p.name)}'s cards">${iconSvg('eye')}</button>` : ''}</div><div class="fan">${fan}</div></div>`;
     })
     .join('');
 
@@ -463,11 +473,24 @@ function renderGame(before) {
   $('#pass').hidden = !g.canPass;
   $('#uno').hidden = !g.canUno;
   renderHand();
+  renderMates();
   sync3d(state.events);
   renderResults();
 }
 
+/** All cards of your teammates, big enough to read on a phone. */
+let matesOpen = false;
+function renderMates() {
+  const mates = state.game.players.filter((p) => p.open && !p.out);
+  const box = $('#mates');
+  box.hidden = !matesOpen || !mates.length;
+  box.innerHTML = box.hidden ? '' : `<button class="shut" data-mates aria-label="Close">&times;</button>${mates
+    .map((p) => `<h3>${esc(p.name)}'s cards</h3><div class="row" role="img" aria-label="${p.backs.map((c) => cardLabel(c)).join(', ')}">${sorted(p.backs).map((c) => `<i>${cardSvg(c)}</i>`).join('')}</div>`)
+    .join('')}`;
+}
+
 const ORDER = { red: 0, blue: 1, green: 2, yellow: 3, pink: 0, purple: 1, teal: 2, orange: 3, null: 4 };
+const sorted = (cards) => [...cards].sort((a, b) => ORDER[a.color] - ORDER[b.color] || a.value.localeCompare(b.value) || a.id - b.id);
 function renderHand() {
   const g = state.game;
   const box = $('#hand');
@@ -476,7 +499,7 @@ function renderHand() {
     : g.players[g.seat].out && g.winner === null ? `You hit ${g.limit} cards, so you're out. No mercy! You can still chat and watch.` : '';
   if (note) box.insertAdjacentHTML('beforeend', `<p class="watching">${note}</p>`);
 
-  const cards = [...g.hand].sort((a, b) => (a.id === g.drawn) - (b.id === g.drawn) || ORDER[a.color] - ORDER[b.color] || a.value.localeCompare(b.value) || a.id - b.id);
+  const cards = sorted(g.hand).sort((a, b) => (a.id === g.drawn) - (b.id === g.drawn));
   const held = cards.length && cards.at(-1).id === g.drawn ? 1 : 0; // shown in front of you, not in the fan
   const inFan = cards.length - held;
   const ids = new Set(cards.map((c) => c.id));
@@ -1102,7 +1125,13 @@ document.addEventListener('click', (e) => {
     if (hosting ? confirm('You are the host. If you leave, the game ends for everyone. Leave?') : !live || confirm('Leave this game? A bot will play your cards.')) send({ t: 'leave' });
   } else if ((b = hit('[data-kick]'))) send({ t: 'kick', id: b.dataset.kick });
   else if (hit('#add-bot')) send({ t: 'addBot' });
-  else if ((b = hit('[data-team]'))) send({ t: 'rules', teamSize: Number(b.dataset.team) });
+  else if ((b = hit('[data-swap]'))) send({ t: 'team', swap: b.dataset.swap });
+  else if ((b = hit('[data-join-team]'))) send({ t: 'team', team: Number(b.dataset.joinTeam) });
+  else if (hit('[data-mates]')) {
+    matesOpen = !matesOpen;
+    renderMates();
+    $$('.peek').forEach((el) => el.setAttribute('aria-expanded', matesOpen));
+  } else if ((b = hit('[data-team]'))) send({ t: 'rules', teamSize: Number(b.dataset.team) });
   else if (hit('#start') || hit('#again')) send({ t: 'start' });
   else if (hit('#to-lobby')) send({ t: 'lobby' });
   else if (hit('#end-game')) {
