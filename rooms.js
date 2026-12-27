@@ -186,9 +186,45 @@ export class Room {
     });
   }
 
+  /** Everyone keeps the team they chose while it has room. The others get a place in the emptiest team. */
+  arrangeTeams() {
+    if (this.teamSize < 2 || this.playing) return;
+    const here = [...this.members.values()].filter((m) => m.connected).sort((a, b) => a.bot - b.bot);
+    const sizes = Array(Math.max(2, Math.ceil(here.length / this.teamSize))).fill(0);
+    const lost = here.filter((m) => !(sizes[m.team] < this.teamSize && ++sizes[m.team]));
+    for (const m of lost) {
+      m.team = sizes.indexOf(Math.min(...sizes));
+      sizes[m.team]++;
+    }
+  }
+
+  /** Move to a team with a free place, or swap places with somebody. */
+  changeTeam(member, { team, swap }) {
+    this.requireLobby();
+    if (this.teamSize < 2) throw new RuleError('Switch teams on first.');
+    this.arrangeTeams();
+    const here = [...this.members.values()].filter((m) => m.connected);
+    const other = here.find((m) => m.id === swap);
+    if (other) {
+      if (other.team === member.team) return;
+      [member.team, other.team] = [other.team, member.team];
+      this.say(`${member.name} and ${other.name} swapped teams`);
+      return;
+    }
+    if (!Number.isInteger(team) || team < 0 || team >= Math.max(2, Math.ceil(here.length / this.teamSize)) || team === member.team) return;
+    if (here.filter((m) => m.team === team).length >= this.teamSize) throw new RuleError('That team is full. Swap places with someone.');
+    member.team = team;
+  }
+
   start() {
     this.requireLobby();
-    const players = [...this.members.values()].filter((m) => m.connected);
+    this.arrangeTeams();
+    let players = [...this.members.values()].filter((m) => m.connected);
+    if (this.teamSize > 1) {
+      // Seats go round the teams: A, B, A, B.
+      const place = new Map(players.map((m) => [m, players.filter((o) => o.team === m.team).indexOf(m)]));
+      players = players.sort((a, b) => place.get(a) - place.get(b) || a.team - b.team);
+    }
     this.game = new Game({
       players: players.map(({ id, name, avatar }) => ({ id, name, avatar })),
       mode: this.mode,
@@ -224,6 +260,9 @@ export class Room {
         if (MODES.includes(msg.mode)) this.mode = msg.mode;
         if (typeof msg.isPublic === 'boolean') this.isPublic = msg.isPublic;
         if ([1, 2, 3].includes(msg.teamSize)) this.teamSize = msg.teamSize;
+        break;
+      case 'team':
+        this.changeTeam(member, msg);
         break;
       case 'addBot':
         this.requireHost(member);
@@ -290,6 +329,7 @@ export class Room {
   /** Send everyone the new state, then set up whatever should happen next. */
   sync() {
     if (this.closed) return;
+    this.arrangeTeams();
     const events = this.game ? this.game.takeEvents() : [];
     if (events.length) addPace(events, this.game.players.length);
     const win = events.find((e) => e.type === 'win');
@@ -427,6 +467,7 @@ export class Room {
       connected: m.connected,
       wins: m.wins,
       host: m.id === this.hostId,
+      team: this.teamSize > 1 && m.connected ? m.team ?? null : null,
     }));
     const base = {
       t: 'room',

@@ -38,7 +38,8 @@ for (const mode of MODES) {
     let shown = 0;
     for (let round = 0; round < 25; round++) {
       const rules = { stacking: round % 2 > 0, drawToPlay: round % 3 > 0, sevenZero: round % 5 === 0 };
-      playThrough({ players: 2 + (round % 5), game: { mode, rules } }, (message, before) => {
+      const teamSize = round % 4 === 3 ? 2 : 1; // teammates see each other's cards
+      playThrough({ players: teamSize === 2 ? 4 : 2 + (round % 5), game: { mode, rules, teamSize } }, (message, before) => {
         const steps = stage(message, before);
         assert.equal(steps.at(-1).message.game, message.game);
         assert.equal(steps.at(-1).wait, 0);
@@ -46,7 +47,7 @@ for (const mode of MODES) {
         const taken = message.events.filter((e) => GAINS.includes(e.type));
         const out = message.events.some((e) => e.type === 'out');
         if (steps.length > 1 && before && !out) assert.equal(cards.length, taken.reduce((sum, e) => sum + (e.count ?? e.cards.length), 0));
-        if (steps.length === 1 && before && taken.length) assert.ok(message.events.some((e) => e.type === 'swap' || e.type === 'rotate'), 'only swaps are shown in one go');
+        if (steps.length === 1 && before && taken.length) assert.ok(message.events.some((e) => e.type === 'swap' || e.type === 'rotate' || (e.type === 'out' && e.seat === message.game.seat)), 'only swaps and knocking yourself out are shown in one go');
         shown += cards.length;
         let counts = before?.players.map((p) => p.count);
         for (const { message: m, wait } of steps.slice(0, -1)) {
@@ -57,7 +58,7 @@ for (const mode of MODES) {
           assert.deepEqual([game.playable, game.canDraw, game.canPass, game.winner], [[], false, false, null]);
           const card = m.events.find((e) => e.type === 'card');
           if (card) assert.equal(game.players[card.seat].count, counts[card.seat] + 1, 'one card at a time');
-          for (const p of game.players) if (p.backs) assert.equal(p.backs.length, p.count);
+          for (const p of game.players) if (p.backs && !out) assert.equal(p.backs.length, p.count);
           counts = game.players.map((p) => p.count);
         }
       });

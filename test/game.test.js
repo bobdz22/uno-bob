@@ -197,6 +197,19 @@ test('teams: sizes are validated and seats alternate', () => {
   assert.deepEqual(setup(four, 'red 5', {}, { teamSize: 2 }).game.players.map((p) => p.team), [0, 1, 0, 1]);
 });
 
+test('teammates see each other\'s cards, opponents and spectators do not', () => {
+  for (const mode of ['classic', 'nomercy', 'flip']) {
+    const game = new Game({ players: [0, 1, 2, 3].map((id) => ({ id })), mode, teamSize: 2, rng: seeded(5) });
+    const { players } = game.view(0);
+    assert.deepEqual(players[2].backs, game.players[2].hand.map((c) => game.face(c)));
+    assert.deepEqual(players.map((p) => !!p.open), [false, false, true, false]);
+    assert.ok(game.view(-1).players.every((p) => !p.open));
+    if (mode !== 'flip') for (const i of [1, 3]) assert.equal(players[i].backs, undefined);
+  }
+  const solo = new Game({ players: [0, 1].map((id) => ({ id })), rng: seeded(5) });
+  assert.ok(solo.view(0).players.every((p) => !p.open));
+});
+
 test('a view never leaks other hands', () => {
   const s = setup([['red 1', 'red 2'], filler], 'red 5');
   const text = JSON.stringify(s.game.view(0));

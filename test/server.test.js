@@ -191,6 +191,47 @@ test('kick, public list, full room, bad codes and junk input', () =>
     assert.equal(new Set(s.game.players.map((p) => p.team)).size, 4);
   }));
 
+test('players choose their team, and the game uses it', () =>
+  withServer(async ({ port }) => {
+    const ann = await Friend.connect(port, 'Ann');
+    ann.send({ t: 'create' });
+    const { code } = await ann.until((s) => s.code);
+    const bob = await Friend.connect(port, 'Bob');
+    bob.send({ t: 'join', code });
+    await bob.until((s) => s.members.length === 2);
+    ann.send({ t: 'addBot' });
+    ann.send({ t: 'rules', teamSize: 2 });
+    const team = (s, name) => s.members.find((m) => m.name === name).team;
+    let s = await bob.until((s) => s.teamSize === 2 && s.members.length === 3);
+    assert.notEqual(team(s, 'Ann'), team(s, 'Bob'));
+
+    // Three players in two teams of two: one place is free, the other team is full.
+    const full = [0, 1].find((t) => s.members.filter((m) => m.team === t).length === 2);
+    const alone = s.members.find((m) => m.team !== full);
+    const friend = alone.name === 'Ann' ? ann : bob;
+    if (!alone.bot) {
+      const refused = friend.message((m) => m.t === 'error');
+      friend.send({ t: 'team', team: full });
+      assert.match((await refused).message, /full/);
+    }
+    ann.send({ t: 'addBot' });
+    s = await bob.until((s) => s.members.length === 4);
+
+    // Bob takes the place of Ann's bot.
+    const bot = s.members.find((m) => m.bot && m.team === team(s, 'Ann'));
+    bob.send({ t: 'team', swap: bot.id });
+    s = await ann.until((s) => team(s, 'Ann') === team(s, 'Bob'));
+    for (const t of [0, 1]) assert.equal(s.members.filter((m) => m.team === t).length, 2);
+    for (const junk of [{}, { team: 9 }, { team: 'x' }, { swap: {} }, { team: -1 }]) bob.send({ t: 'team', ...junk });
+
+    ann.send({ t: 'start' });
+    s = await ann.until((s) => s.game);
+    const seat = (name) => s.game.players.findIndex((p) => p.name === name);
+    assert.equal(s.game.players[seat('Ann')].team, s.game.players[seat('Bob')].team);
+    assert.equal(Math.abs(seat('Ann') - seat('Bob')), 2, 'teammates sit opposite each other');
+    assert.equal(s.game.players[seat('Bob')].backs.length, s.game.players[seat('Bob')].count);
+  }));
+
 test('only listed files are served', () =>
   withServer(async ({ port }) => {
     for (const p of ['/server.js', '/..%2fserver.js', '/package.json']) {

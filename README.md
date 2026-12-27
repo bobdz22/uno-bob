@@ -14,6 +14,8 @@ Your PC runs the game, so keep the window open while you play. `Play Online` goe
 
 Pick one in the lobby. **Classic** has house rules you can switch on and off. **No Mercy** follows the rules of UNO Show 'Em No Mercy: draw cards up to +10 that stack on equal or lower ones, Discard All, Skip Everyone, Color Roulette, and 25 cards knocks you out. Mattel does not publish how many of each card its 168-card deck has, so the split in `game.js` (`makeNoMercyDeck`) is a close match. The optional points scoring is not included.
 
+With **teams** on, everyone picks a team in the lobby: join a free place or swap places with someone. Teammates see each other's cards during the game.
+
 **Flip** follows the rules of UNO Flip!: 112 cards with a light and a dark side, and a Flip card that turns over the pile, the deck and every hand. You see the other side of everyone's cards except your own. If a wild card ends up on top after a flip, play goes on with the next colored card, because the printed rules don't cover that. Challenging a wild draw card is not included, as in Classic. The card art is drawn for this game.
 
 ## 3D table

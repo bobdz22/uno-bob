@@ -93,7 +93,7 @@ export class Game {
   /**
    * players: [{ id, name, avatar }] in seat order
    * mode: 'classic', 'nomercy' or 'flip'
-   * teamSize: 1, 2 or 3. Seats alternate between teams.
+   * teamSize: 1, 2 or 3. Seats alternate between teams, and teammates see each other's cards.
    */
   constructor({ players, mode = 'classic', rules = {}, teamSize = 1, rng = Math.random, now = Date.now }) {
     if (players.length < 2) throw new RuleError('You need at least 2 players.');
@@ -482,7 +482,9 @@ export class Game {
         out: p.out,
         uno: p.uno && p.hand.length === 1,
         catchable: i !== seat && this.canCatch(i),
-        ...(this.twoSided && i !== seat && { backs: p.hand.map((c) => this.backOf(c)) }),
+        // `backs` is what this player sees of the cards: a teammate's cards are open, and in Flip there is always another side.
+        ...(me && i !== seat && p.team === me.team ? { open: true, backs: p.hand.map((c) => this.face(c)) }
+          : this.twoSided && i !== seat && { backs: p.hand.map((c) => this.backOf(c)) }),
       })),
       hand: me ? me.hand.map((c) => this.face(c)) : [],
       playable: me ? me.hand.filter((c) => this.canPlay(seat, c)).map((c) => c.id) : [],
